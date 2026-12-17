@@ -1,0 +1,2294 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>WINGBEAT</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,200..800&display=swap" rel="stylesheet">
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #121210;
+      overflow: hidden;
+      touch-action: manipulation;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+
+    body {
+      position: relative;
+      height: 100vh; /* Fallback for older browsers */
+      height: 100dvh;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      cursor: pointer;
+    }
+
+    #muteButton, #pauseButton {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      z-index: 10;
+      background: #3a3a3a;
+      color: #fde0e8;
+      border: 1px solid #555;
+      padding: 8px 12px;
+      cursor: pointer;
+      border-radius: 4px;
+      font-weight: bold;
+      font-family: "Bricolage Grotesque", system-ui, sans-serif;
+      display: none;
+    }
+
+    #pauseButton { left: auto; right: 10px; }
+    #muteButton:disabled { opacity: 0.45; cursor: default; }
+    #muteButton:hover, #pauseButton:hover {
+      background: #4a4a4a;
+      border-color: #777;
+    }
+  </style>
+</head>
+
+<body>
+  <canvas id="game" aria-label="WINGBEAT"></canvas>
+  <button id="muteButton" title="Mute" aria-label="Mute">🔊</button>
+  <button id="pauseButton" title="Pause" aria-label="Pause" aria-pressed="false">⏸</button>
+
+  <script>
+    function newSeed() {
+      return (globalThis.crypto?.getRandomValues(new Uint32Array(1))[0] ?? Math.floor(Math.random() * 4294967296)) >>> 0;
+    }
+    function seededRandom(seed) {
+      let a = seed >>> 0;
+      return () => {
+        a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    function smoothGain(param, value, time, duration = 0.06) {
+      if (param.cancelAndHoldAtTime) param.cancelAndHoldAtTime(time);
+      else { const current = param.value; param.cancelScheduledValues(time); param.setValueAtTime(current, time); }
+      param.linearRampToValueAtTime(value, time + duration);
+    }
+    // Curated synth personalities; pitch preferences are intersected with the actual scale.
+    const SYNTH_PROFILES = {
+      dub:     {waves:['sawtooth','square','triangle'], tones:[1,5,7,10], chord:.58, slide:.025, length:[.22,.48], bright:3.1, q:1.15, rhythm:[2,6,10,14,15], echo:[.75,1.5,1], feedback:.66, wet:.49, reverb:.43},
+      house:   {waves:['sawtooth','triangle','square'], tones:[4,7,9,11], chord:.65, slide:.015, length:[.20,.45], bright:4.6, q:.9, rhythm:[2,3,6,10,11,14], echo:[.75,.5,1], feedback:.43, wet:.34, reverb:.27},
+      minor:   {waves:['triangle','sawtooth','square'], tones:[3,5,7,8,10], chord:.38, slide:.055, length:[.28,.68], bright:3.5, q:1.25, rhythm:[0,3,6,10,14], echo:[1,.75,1.5], feedback:.53, wet:.39, reverb:.32},
+      jazz:    {waves:['triangle','sine','sawtooth'], tones:[3,4,6,9,10,11], chord:.64, slide:.025, length:[.30,.78], bright:4.3, q:.8, rhythm:[1,3,6,9,11,14,15], echo:[.75,.5,1.5], feedback:.48, wet:.38, reverb:.39},
+      minimal: {waves:['square','triangle','sine'], tones:[0,2,5,7,9], chord:.13, slide:.025, length:[.12,.35], bright:3.5, q:1.2, rhythm:[2,7,11,14], echo:[.5,.75,.375], feedback:.39, wet:.32, reverb:.21},
+      acid:    {waves:['sawtooth','square'], tones:[0,3,6,7,10], chord:.06, slide:.28, length:[.18,.55], bright:6.6, q:3.2, rhythm:[0,2,3,5,7,8,10,13,15], echo:[.5,.75,.375], feedback:.45, wet:.30, reverb:.19},
+      eastern: {waves:['triangle','square','sine'], tones:[1,3,4,6,8,11], chord:.14, slide:.16, length:[.22,.70], bright:4.3, q:1.5, rhythm:[0,3,5,8,11,13,15], echo:[.75,1,.375], feedback:.56, wet:.41, reverb:.35},
+      airy:    {waves:['sine','triangle','sawtooth'], tones:[2,4,6,8,9], chord:.45, slide:.035, length:[.55,1.15], bright:4.2, q:.7, rhythm:[0,5,10,14], echo:[1.5,1,.75], feedback:.64, wet:.46, reverb:.53},
+      dark:    {waves:['square','sawtooth','triangle'], tones:[1,3,6,8,9], chord:.26, slide:.12, length:[.16,.48], bright:5.1, q:2.1, rhythm:[1,4,7,10,12,15], echo:[.375,.75,1], feedback:.49, wet:.35, reverb:.26},
+      angular: {waves:['triangle','square','sawtooth','sine'], tones:[1,2,3,4,6,8,11], chord:.27, slide:.19, length:[.14,.72], bright:5.6, q:1.9, rhythm:[0,1,4,6,9,11,13,15], echo:[.375,.75,1.5,.5], feedback:.57, wet:.38, reverb:.35},
+      tribal:  {waves:['triangle','square','sawtooth'], tones:[2,3,5,7,9,10], chord:.28, slide:.07, length:[.16,.43], bright:4.1, q:1.25, rhythm:[0,3,6,7,10,12,15], echo:[.75,.5,1], feedback:.47, wet:.35, reverb:.28}
+    };
+    const SCALE_SYNTH = {
+      major:'house', minor:'minor', harmonicMinor:'eastern', melodicMinor:'jazz',
+      pentatonic:'minimal', blues:'jazz', dorian:'jazz', phrygian:'eastern', lydian:'airy',
+      mixolydian:'house', locrian:'dark', bebop:'jazz', egyptian:'tribal', persian:'eastern',
+      arabic:'eastern', hirajoshi:'airy', pelog:'eastern', wholeTone:'airy', diminished:'dark',
+      enigmatic:'angular', chromatic:'angular', fourths:'dub', tritones:'dark', micro12:'angular',
+      deepHouse:'airy', classicHouse:'house', techHouse:'minimal', deepTechHouse:'dark',
+      jazzyDeep:'jazz', loFiHouse:'house', dubTechno:'dub', industrialTechno:'dark',
+      berlinMinimal:'minimal', acidHouse:'acid', detroitTechno:'jazz', afroHouse:'tribal',
+      tribalHouse:'tribal', aphexTwin1:'angular', aphexTwin2:'angular', aphexTwin3:'eastern',
+      aphexTwin4:'angular', aphexTwinMicroTonal:'angular'
+    };
+    const ECHO_BEATS = [.375,.5,.75,1,1.5];
+    // ======== AUDIO SYSTEM ========
+    class AudioSystem {
+      constructor(seed = newSeed()) {
+        this.seed = seed >>> 0;
+        this.random = seededRandom(this.seed);
+        this.timbreRandom = seededRandom(this.seed ^ 0x7A1B39C5);
+        this.noiseRandom = seededRandom(this.seed ^ 0x13AD9F21);
+        this.sfxRandom = seededRandom(this.seed ^ 0xBEEFCAFE);
+        this.reverbRandom = seededRandom(this.seed ^ 0xABCDEF01);
+        this.synthRandom = seededRandom(this.seed ^ 0x8EFA1234);
+        this.echoRandom = seededRandom(this.seed ^ 0xD0BDA11A);
+        this.levelRandom = seededRandom(this.seed ^ 0x51A7E123);
+        this.randomInt = (min, max) => Math.floor(min + this.random() * (max - min + 1));
+        this.audioCtx = new(window.AudioContext || window.webkitAudioContext)({
+          latencyHint: 'balanced'
+        });
+        this.isPlaying = false;
+        this.starting = false;
+        this.voiceGroups = new Set();
+        this.lastEnergyTime = null;
+        this.bpm = this.randomInt(90, 124);
+        this.currentStep = 0;
+        this.sequenceLength = 16;
+        this.scheduleAheadTime = 0.2; // Schedule 200ms in advance
+
+        this.lastBeatTime = 0; // Stores the AudioContext.currentTime of the last strong beat
+
+        this.masterGain = this.audioCtx.createGain();
+        this.masterGain.gain.value = 1; // Synths, percussion and SFX bus
+        this.subBus = this.audioCtx.createGain(); // Kick and bass: dry only
+        this.subBus.gain.value = 1;
+        this.lastBassVoice = null;
+
+        // Fixed-time lanes avoid pitch warble when changing echo divisions.
+        this.echoLanes = ECHO_BEATS.map(beats => {
+          const input = this.audioCtx.createGain(), delay = this.audioCtx.createDelay(2);
+          const feedback = this.audioCtx.createGain(), tone = this.audioCtx.createBiquadFilter();
+          const output = this.audioCtx.createGain();
+          input.gain.value = 0; output.gain.value = 0; feedback.gain.value = .4;
+          delay.delayTime.value = 60 / this.bpm * beats;
+          tone.type = 'lowpass'; tone.frequency.value = 2400; tone.Q.value = .5;
+          input.connect(delay); delay.connect(tone); tone.connect(feedback); feedback.connect(delay);
+          tone.connect(output);
+          return {beats,input,delay,feedback,tone,output};
+        });
+        this.delayWetGain = this.audioCtx.createGain();
+        this.dryGain = this.audioCtx.createGain();
+        this.dryGain.gain.value = 1;
+        this.wetHighpass = this.audioCtx.createBiquadFilter();
+        this.wetHighpass.type = 'highpass';
+        this.wetHighpass.frequency.value = 180;
+        this.wetHighpass.Q.value = 0.707;
+
+        this.reverbNode = this.createReverb();
+        this.reverbWetGain = this.audioCtx.createGain();
+        this.reverbDuckGain = this.audioCtx.createGain();
+        this.reverbDuckGain.gain.value = 1;
+
+        this.biquadFilter = this.audioCtx.createBiquadFilter();
+        this.biquadFilter.type = "lowpass";
+        this.biquadFilter.frequency.value = 2500; // Darker default filter
+        this.biquadFilter.Q.value = 0.75;
+
+        this.compressor = this.audioCtx.createDynamicsCompressor();
+        this.compressor.threshold.value = -15; // More aggressive compression for dub "pump"
+        this.compressor.knee.value = 20;
+        this.compressor.ratio.value = 6; // Retain dub pump with less gain modulation
+        this.compressor.attack.value = 0.015;
+        this.compressor.release.value = 0.25; // Slower release for thicker sound
+
+        // Remove inaudible DC/subsonic rumble without sacrificing audible dub bass.
+        this.subsonicFilter = this.audioCtx.createBiquadFilter();
+        this.subsonicFilter.type = 'highpass';
+        this.subsonicFilter.frequency.value = 16;
+        this.subsonicFilter.Q.value = 0.707;
+        this.subBus.connect(this.subsonicFilter);
+        this.subsonicFilter.connect(this.compressor);
+        this.masterGain.connect(this.biquadFilter);
+        this.biquadFilter.connect(this.dryGain);
+        this.biquadFilter.connect(this.wetHighpass);
+        for (const lane of this.echoLanes) {
+          this.wetHighpass.connect(lane.input);
+          lane.output.connect(this.delayWetGain);
+        }
+
+        this.wetHighpass.connect(this.reverbNode);
+        this.reverbNode.connect(this.reverbWetGain);
+
+        this.dryGain.connect(this.compressor);
+        this.delayWetGain.connect(this.compressor);
+        this.reverbWetGain.connect(this.reverbDuckGain);
+        this.reverbDuckGain.connect(this.compressor);
+        // Final output mute also silences delay/reverb tails.
+        this.outputGain = this.audioCtx.createGain();
+        this.mixHeadroom = this.audioCtx.createGain();
+        this.mixHeadroom.gain.value = 0.65;
+        this.compressor.connect(this.mixHeadroom);
+        this.mixHeadroom.connect(this.outputGain);
+        // A dedicated noise stream keeps synthesis independent of sample rate.
+        this.noiseBuffer = this.audioCtx.createBuffer(1, this.audioCtx.sampleRate * 2, this.audioCtx.sampleRate);
+        const noiseData = this.noiseBuffer.getChannelData(0);
+        const fillNoise = seededRandom(this.seed ^ 0xC1A64D83);
+        for (let i = 0; i < noiseData.length; i++) noiseData[i] = fillNoise() * 2 - 1;
+        this.outputGain.connect(this.audioCtx.destination);
+
+        this.setDelayAmount(0.125); // Delay by default
+        this.setReverbAmount(0.03); // Reverb by default
+
+        this.kickSequence = Array(this.sequenceLength).fill(false);
+        this.clapSequence = Array(this.sequenceLength).fill(false);
+        this.closedHatSequence = Array(this.sequenceLength).fill(false);
+        this.openHatSequence = Array(this.sequenceLength).fill(false);
+        this.tomSequence = Array(this.sequenceLength).fill(false);
+        this.bassSequence = Array(this.sequenceLength).fill(false);
+        this.stabSequence = Array(this.sequenceLength).fill(false);
+
+        this.openHatPlayDuration = 3; // Play for 3 bars
+        this.openHatMuteDuration = 1; // Mute for 1 bars
+        this.openHatTimbre = 'tick'; // Options: metallic, splash, tick
+        this.barCounter = 0;
+
+        this.scales = {
+          // Western/Popular
+          major:       [0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 17, 19, 21, 23, 24],
+          minor:       [0, 2, 3, 5, 7, 8, 10, 12, 14, 15, 17, 19, 20, 22, 24],
+          harmonicMinor: [0, 2, 3, 5, 7, 8, 11, 12, 14, 15, 17, 19, 20, 23, 24],
+          melodicMinor:  [0, 2, 3, 5, 7, 9, 11, 12, 14, 15, 17, 19, 21, 23, 24],
+
+          // Pentatonic / Blues
+          pentatonic: [0, 3, 5, 7, 10, 12, 15, 17, 19, 22, 24],
+          blues:      [0, 3, 5, 6, 7, 10, 12, 15, 17, 18, 19, 22, 24],
+
+          // Jazz / Modal
+          dorian:     [0, 2, 3, 5, 7, 9, 10, 12, 14, 15, 17, 19, 21, 22, 24],
+          phrygian:   [0, 1, 3, 5, 7, 8, 10, 12, 13, 15, 17, 19, 20, 22, 24],
+          lydian:     [0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24],
+          mixolydian: [0, 2, 4, 5, 7, 9, 10, 12, 14, 16, 17, 19, 21, 22, 24],
+          locrian:    [0, 1, 3, 5, 6, 8, 10, 12, 13, 15, 17, 18, 20, 22, 24],
+          bebop:      [0, 2, 4, 5, 7, 8, 9, 11, 12, 14, 16, 17, 19, 20, 23, 24],
+
+          // Global Scales
+          egyptian:   [0, 2, 5, 7, 10, 12, 14, 17, 19, 22, 24],
+          persian:    [0, 1, 4, 5, 7, 8, 11, 12, 13, 16, 17, 19, 20, 23, 24],
+          arabic:     [0, 2, 4, 5, 6, 8, 10, 12, 14, 16, 17, 18, 20, 22, 24],
+          hirajoshi:  [0, 2, 3, 7, 8, 12, 14, 15, 19, 20, 24],
+          pelog:      [0, 1, 3, 7, 8, 12, 13, 15, 19, 20, 24],
+          wholeTone:  [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24],
+          diminished: [0, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18, 20, 21, 23, 24],
+          enigmatic:  [0, 1, 4, 6, 8, 10, 11, 12, 13, 16, 18, 20, 22, 23, 24],
+
+          // Chromatic and Experimental
+          chromatic: Array.from({ length: 25 }, (_, i) => i),
+          fourths:   [0, 5, 10, 15, 20, 24], // stacked perfect 4ths
+          tritones:  [0, 6, 12, 18, 24],     // symmetrical tritone scale
+          micro12:   [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], // one octave chromatic
+          
+          // Electronic Music
+          deepHouse: [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24],
+          classicHouse: [0, 2, 4, 5, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24],
+          techHouse: [0, 2, 3, 5, 7, 8, 10, 12, 13, 15, 17, 18, 20, 22, 23, 24],
+          deepTechHouse: [0, 1, 3, 5, 6, 8, 10, 11, 13, 15, 16, 18, 20, 21, 23, 24],
+          jazzyDeep: [0, 2, 3, 5, 7, 9, 11, 12, 14, 15, 17, 19, 21, 23, 24], // melodic minor feel
+          loFiHouse: [0, 2, 5, 7, 9, 10, 12, 14, 17, 19, 21, 22, 24], // sus chords + jazzy 7ths
+          dubTechno: [0, 1, 5, 6, 7, 10, 12, 13, 17, 18, 19, 22, 24], // minor 9th + dissonance
+          industrialTechno: [0, 1, 4, 6, 8, 11, 12, 13, 16, 18, 20, 23, 24], // harsh overtones
+          berlinMinimal: [0, 3, 5, 7, 9, 12, 15, 17, 19, 21, 24], // moody + groove-oriented
+          acidHouse: [0, 3, 7, 10, 12, 15, 19, 22, 24], // 7th + tritone jumps
+          detroitTechno: [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24], // jazz-rooted chromatic vibe
+          afroHouse: [0, 2, 3, 5, 7, 10, 12, 14, 15, 17, 19, 22, 24], // dorian + phrygian blends
+          tribalHouse: [0, 2, 5, 7, 9, 11, 12, 14, 17, 19, 21, 23, 24], // open 4th/5ths, strong percussive flow
+          
+          // Aphex Twin Minipops Scales 
+          aphexTwin1: [0, 2, 3, 4, 5, 7, 8, 9, 11, 12, 14, 15, 16, 17, 19, 21, 23, 24], // A minor base + C#, F#, G#, hybrid modal
+          aphexTwin2: [0, 2, 3, 4, 7, 8, 9, 11, 12, 14, 15, 17, 18, 19, 22, 24], // A melodic minor with chromatic walk tones
+          aphexTwin3: [0, 1, 3, 4, 5, 7, 10, 11, 12, 13, 16, 17, 19, 20, 23, 24], // Minor Phrygian + harmonic G# and chromatics
+          aphexTwin4: [0, 2, 3, 5, 6, 8, 9, 11, 12, 13, 15, 17, 18, 20, 22, 24], // Dorian + chromatic passing notes
+          aphexTwinMicroTonal: [0, 1, 2, 3, 4, 5, 6, 6.5, 7, 8, 8.5, 9, 10, 11, 11.5, 12], // microtonal cluster scale (non-12TET-like) 
+
+        };
+        
+        const scaleKeys = Object.keys(this.scales);
+        this.currentScale = scaleKeys[this.randomInt(0, scaleKeys.length - 1)];
+        
+        this.baseNote = this.randomInt(25, 50);
+      
+        this.bassGroove = 0.9; // More prominent bass by default
+        this.stabDensity = 0.6; // Stabs will be modulated by energy
+        this.tribalAmount = 0.3; // Sparse toms for more space
+        this.filterCutoff = 1200; // Base filter cutoff (will be modulated)
+        this.hatVariation = 0.75; // Base hat variation (will be modulated)
+        
+        // Musical Energy System for Game Reaction
+        this.currentMusicalEnergy = 0.15; // 0 to 1, reflects excitement/intensity
+        this.energyDecayRate = 0.002; // energy decay per scheduler tick (25ms -> ~0.08 per second)
+        this.maxEnergyIncreasePerMatch = 0.5; // Max boost per match
+        this.targetFilterCutoff = this.filterCutoff;
+        this.targetDelayWet = this.delayWetGain.gain.value;
+        this.targetReverbWet = this.reverbWetGain.gain.value;
+        this.targetStabDensity = this.stabDensity;
+        this.targetHatVariation = this.hatVariation;
+
+        this.setScale(this.currentScale);
+        this.regenerateAllSequences();
+        this.scheduler = this.scheduler.bind(this);
+
+        // SFX Functions and SFX array
+        this.sfxFunctions = [
+          this.playPop.bind(this),
+          this.playZap.bind(this),
+          this.playGunshot.bind(this)
+        ];
+      }
+
+      setDelayAmount(amount) {
+        this.delayWetGain.gain.value = amount;
+        // Only used at initialization; phrase automation owns wet/feedback afterwards.
+        this.selectEcho(1, true);
+      }
+
+      selectEcho(beats, immediate = false) {
+        this.echoBeats = beats;
+        const now = this.audioCtx.currentTime;
+        for (const lane of this.echoLanes) {
+          const active = lane.beats === beats;
+          for (const param of [lane.input.gain, lane.output.gain]) {
+            if (immediate) param.value = active ? 1 : 0;
+            else smoothGain(param, active ? 1 : 0, now, .16);
+          }
+        }
+      }
+
+      chooseSynthPhrase(reset = false) {
+        const p = this.synthProfile, r = this.synthRandom;
+        const scale = this.scales[this.currentScale];
+        const pitchClasses = [...new Set(scale.map(n => n % 12))].sort((a,b) => a-b);
+        this.synthDegrees = pitchClasses;
+        const favored = pitchClasses.map((n,i) => p.tones.includes(n) ? i : -1).filter(i => i >= 0);
+        const pool = favored.length ? favored : pitchClasses.map((_,i) => i);
+        const pick = arr => arr[Math.floor(r() * arr.length)];
+        if (reset || !this.synthMotif) {
+          const anchor = pick(pool);
+          this.synthMotif = [anchor, pick(pool), anchor, pick(pool), pick(pool), anchor, pick(pool), 0];
+          this.synthWave = pick(p.waves);
+          this.synthRegister = r() < .25 ? 24 : 12;
+        } else {
+          // Keep the hook: mutate a few notes rather than rerolling every hit.
+          for (let i=0;i<this.synthMotif.length;i++) if (r() < .25) this.synthMotif[i] = pick(pool);
+          if (r() < .28) this.synthWave = pick(p.waves);
+          if (r() < .15) this.synthRegister = this.synthRegister === 12 ? 24 : 12;
+        }
+        this.synthPattern = Array.from({length:32}, (_,i) => {
+          const off = i % 16;
+          const weight = p.rhythm.includes(off) ? .68 : .055;
+          return r() < weight * (.58 + this.stabDensity * .8);
+        });
+        // Avoid an empty two-bar phrase, while allowing breathing room within it.
+        if (!this.synthPattern.some(Boolean)) this.synthPattern[p.rhythm[0]] = true;
+      }
+
+      chooseEchoPhrase(reset = false) {
+        const p = this.synthProfile, r = this.echoRandom;
+        const choices = p.echo.filter(x => x !== this.echoBeats);
+        if (reset) this.selectEcho(p.echo[Math.floor(r()*p.echo.length)], !this.isPlaying);
+        else if (r() < .65 && choices.length) this.selectEcho(choices[Math.floor(r()*choices.length)]);
+        this.echoFeedback = Math.max(.22, Math.min(.78, p.feedback + (r()-.5)*.20));
+        // Occasional dry phrases and short dub throws; never touch the sub bus.
+        const mode = r();
+        this.echoMode = reset ? 1 : mode < .22 ? .20 : mode < .46 ? 1.35 : 1;
+        this.echoTone = 1500 + r()*2600;
+      }
+
+      setReverbAmount(amount) {
+        this.reverbWetGain.gain.value = amount;
+      }
+
+      createReverb() {
+        const convolver = this.audioCtx.createConvolver();
+        const impulseLength = this.audioCtx.sampleRate * (3.0 + this.reverbRandom() * 2.0);
+        const impulse = this.audioCtx.createBuffer(2, impulseLength, this.audioCtx.sampleRate);
+        for (let channel = 0; channel < 2; channel++) {
+          const impulseData = impulse.getChannelData(channel);
+          for (let i = 0; i < impulseLength; i++) {
+            impulseData[i] = (this.reverbRandom() * 2 - 1) * Math.pow(1 - i / impulseLength, 3.0 + this.reverbRandom() * 1.5);
+          }
+        }
+        convolver.buffer = impulse;
+        return convolver;
+      }
+
+      // Update musical energy and apply to audio parameters
+      updateMusicalEnergy() {
+        const now = this.audioCtx.currentTime;
+        const elapsed = this.lastEnergyTime === null ? 0 : Math.max(0, now - this.lastEnergyTime);
+        this.lastEnergyTime = now;
+        this.currentMusicalEnergy = Math.max(0, this.currentMusicalEnergy - elapsed * this.energyDecayRate / 0.025);
+        // Debugging: Log energy
+        // console.log("Current Musical Energy:", this.currentMusicalEnergy.toFixed(2));
+
+        // Filter: Brighter with more energy (2000 Hz to 9000 Hz)
+        this.targetFilterCutoff = 2000 + this.currentMusicalEnergy * 7000;
+        const accent = this.filterAccent ? this.filterAccent.amount * Math.exp(-Math.max(0, now - this.filterAccent.time) / 0.045) : 0;
+        this.biquadFilter.frequency.setTargetAtTime(this.targetFilterCutoff + accent, now, 0.05);
+
+        // The scale sets the space; gameplay energy adds motion, not a single fixed sound.
+        const p = this.synthProfile || SYNTH_PROFILES.dub;
+        this.targetDelayWet = Math.min(.75, (p.wet + this.currentMusicalEnergy * .22) * (this.echoMode ?? 1));
+        this.delayWetGain.gain.setTargetAtTime(this.targetDelayWet, now, .09);
+        const fb = Math.min(.80, (this.echoFeedback ?? p.feedback) + this.currentMusicalEnergy * .09);
+        for (const lane of this.echoLanes) {
+          lane.feedback.gain.setTargetAtTime(fb, now, .12);
+          lane.tone.frequency.setTargetAtTime(this.echoTone ?? 2400, now, .15);
+        }
+        this.targetReverbWet = Math.min(.69, (p.reverb + this.currentMusicalEnergy * .20) * ((this.echoMode ?? 1) < .5 ? .45 : 1));
+        this.reverbWetGain.gain.setTargetAtTime(this.targetReverbWet, now, .12);
+
+        // Stab Density: More stabs with more energy
+        this.stabDensity = 0.25 + this.currentMusicalEnergy * 0.5;
+
+        // Hat Variation: Busier hats with more energy (0.3 to 0.7)
+        this.hatVariation = 0.3 + this.currentMusicalEnergy * 0.4;
+      }
+
+      // Method to be called by game when a match happens
+      addMatchEnergy(matchLength) {
+        // Boost energy based on match length (e.g., 3-match gives ~0.1, 5-match gives ~0.25)
+        const boost = Math.min(this.maxEnergyIncreasePerMatch, (matchLength - 2) * 0.05);
+        this.currentMusicalEnergy = Math.min(1, this.currentMusicalEnergy + boost);
+        // console.log("Match! Energy boosted to:", this.currentMusicalEnergy.toFixed(2));
+
+
+        // Same filter accent, but ease into it instead of stepping the cutoff.
+        const now = this.audioCtx.currentTime;
+        const tempFilterPop = 1000 + matchLength * 200;
+        this.filterAccent = {amount: tempFilterPop, time: now};
+        this.biquadFilter.frequency.setTargetAtTime(this.targetFilterCutoff + tempFilterPop, now, 0.008);
+      }
+
+
+      _regenerateKickSequence() {
+        this.kickSequence.fill(false);
+        if (this.random() < 0.4) {
+          for (let i = 0; i < this.sequenceLength; i += 4) {
+            this.kickSequence[i] = true;
+          }
+        } else if (this.random() < 0.8) {
+          this.kickSequence[8] = true;
+          if (this.random() < 0.5) this.kickSequence[0] = true;
+          if (this.random() < 0.2) this.kickSequence[4] = true;
+        } else {
+          this.kickSequence[0] = true;
+          if (this.random() < 0.6) this.kickSequence[6] = true;
+          if (this.random() < 0.4) this.kickSequence[10] = true;
+          if (this.random() < 0.7) this.kickSequence[14] = true;
+        }
+      }
+
+      _regenerateClapSequence() {
+        this.clapSequence.fill(false);
+        if (this.kickSequence[8] && !this.kickSequence[0] && !this.kickSequence[4]) {
+          this.clapSequence[8] = true;
+        } else {
+          this.clapSequence[4] = true;
+          this.clapSequence[12] = true;
+        }
+        if (this.random() < 0.2) this.clapSequence[4] = false;
+      }
+
+      _regenerateClosedHatSequence() {
+        this.closedHatSequence.fill(false);
+        const p = this.hatVariation;
+
+        if (p < 0.3) {
+          for (let i = 0; i < this.sequenceLength; i++) {
+            if (i % 4 === 0) this.closedHatSequence[i] = true;
+            else if (i % 2 === 0 && this.random() < 0.2) this.closedHatSequence[i] = true;
+          }
+        } else if (p < 0.6) {
+          for (let i = 0; i < this.sequenceLength; i++) {
+            if (i % 2 === 0) this.closedHatSequence[i] = true;
+            else if (this.random() < 0.3) this.closedHatSequence[i] = true;
+          }
+        } else {
+          const steady8ths = this.random() < 0.5;
+          for (let i = 0; i < this.sequenceLength; i++) {
+            if (steady8ths && i % 2 === 0) this.closedHatSequence[i] = true;
+            else if (!steady8ths && this.random() < 0.5) this.closedHatSequence[i] = true;
+          }
+        }
+        for (let i = 0; i < this.sequenceLength; i++) {
+          if (this.kickSequence[i] || this.clapSequence[i] || (this.openHatSequence[i] && this.openHatPlayDuration > 0)) {
+            this.closedHatSequence[i] = false;
+          }
+        }
+      }
+
+      _regenerateOpenHatPattern() {
+        this.openHatSequence.fill(false);
+        for (let i = 2; i < this.sequenceLength; i += 4) {
+          if (this.random() > 0.2) this.openHatSequence[i] = true;
+        }
+      }
+
+      _regenerateTomSequence() {
+        this.tomSequence = Array(this.sequenceLength).fill(false).map(() => this.random() < this.tribalAmount * 0.1);
+      }
+
+      _regenerateBassSequence() {
+        this.bassSequence.fill(false);
+        let lastBassStep = -4;
+        for (let i = 0; i < this.sequenceLength; i++) {
+          const prob = (this.kickSequence[i] ? 0.8 : 0.2) * this.bassGroove;
+          if (this.random() < prob) {
+            if (i - lastBassStep >= (this.random() < 0.5 ? 2 : 4)) {
+              this.bassSequence[i] = true;
+              lastBassStep = i;
+            }
+          }
+        }
+        if (!this.bassSequence.some(s => s)) {
+          this.bassSequence[0] = true;
+          if (this.random() < 0.5) this.bassSequence[8] = true;
+        }
+      }
+
+      _regenerateStabSequence() {
+        // A two-bar phrase, stable across repeats. Keep the legacy 16-step view.
+        if (!this.synthPattern) this.chooseSynthPhrase(true);
+        const offset = (this.barCounter % 2) * 16;
+        this.stabSequence = this.synthPattern.slice(offset, offset + 16);
+      }
+
+      regenerateAllSequences() {
+        this._regenerateKickSequence();
+        this._regenerateClapSequence();
+        this._regenerateClosedHatSequence();
+        this._regenerateOpenHatPattern();
+        this._regenerateTomSequence();
+        this._regenerateBassSequence();
+        this._regenerateStabSequence();
+      }
+
+      setScale(scale) {
+        this.currentScale = scale;
+        this.synthProfile = SYNTH_PROFILES[SCALE_SYNTH[scale] || 'dub'];
+        this.chooseSynthPhrase(true);
+        this.chooseEchoPhrase(true);
+        switch (scale) {
+          case 'minor':
+          case 'blues':
+            this.openHatTimbre = 'metallic';
+            break;
+          case 'pentatonic':
+            this.openHatTimbre = 'tick';
+            break;
+          case 'major':
+          case 'chromatic':
+            this.openHatTimbre = 'splash';
+            break;
+          default:
+            this.openHatTimbre = 'metallic';
+        }
+        this._regenerateBassSequence();
+        this._regenerateStabSequence();
+        // Hat control mode is now handled by energy, but keep this for scale dependency
+        const scaleHatMap = {
+          minor: 0.4,
+          pentatonic: 0.3,
+          blues: 0.6,
+          major: 0.2,
+          chromatic: 0.5
+        };
+        this.hatVariation = scaleHatMap[this.currentScale] || 0.4;
+        this._regenerateClosedHatSequence();
+      }
+
+      playKick(time) {
+        const osc = this.voiceNode('createOscillator');
+        const gainNode = this.voiceNode('createGain');
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(80, time);
+        osc.frequency.exponentialRampToValueAtTime(30, time + 0.15);
+        gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(0.95, time + 0.008);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.22);
+        gainNode.gain.linearRampToValueAtTime(0, time + 0.25);
+        osc.connect(gainNode);
+        gainNode.connect(this.subBus);
+        osc.start(time);
+        osc.stop(time + 0.25);
+
+        // Duck the reverb independently of its energy-controlled wet level.
+        const duck = this.reverbDuckGain.gain;
+        if (duck.cancelAndHoldAtTime) duck.cancelAndHoldAtTime(time);
+        else { duck.cancelScheduledValues(time); duck.setValueAtTime(1, time); }
+        duck.linearRampToValueAtTime(0.3, time + 0.008);
+        duck.setTargetAtTime(1, time + 0.08, 0.045);
+      }
+
+      playClap(time) {
+        const gainNode = this.voiceNode('createGain');
+        gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(0.6, time + 0.003);
+        gainNode.gain.exponentialRampToValueAtTime(0.01, time + 0.093);
+        gainNode.gain.linearRampToValueAtTime(0, time + 0.1);
+        gainNode.connect(this.masterGain);
+
+        const noise = this.voiceNode('createBufferSource');
+        noise.buffer = this.noiseBuffer;
+
+        const bandpass = this.voiceNode('createBiquadFilter');
+        bandpass.type = 'bandpass';
+        bandpass.frequency.value = 1600 + this.timbreRandom() * 500;
+        bandpass.Q.value = 2 + this.timbreRandom() * 1.5;
+
+        const noiseFade = this.voiceNode('createGain');
+        noiseFade.gain.setValueAtTime(1, time);
+        noiseFade.gain.setValueAtTime(1, time + 0.073);
+        noiseFade.gain.linearRampToValueAtTime(0, time + 0.08);
+        noise.connect(bandpass);
+        bandpass.connect(noiseFade);
+        noiseFade.connect(gainNode);
+        noise.start(time, this.noiseRandom() * (2 - 0.08), 0.08);
+        noise.stop(time + 0.08);
+
+        if (this.timbreRandom() < 0.5) {
+          const oscTone = this.voiceNode('createOscillator');
+          oscTone.type = 'triangle';
+          oscTone.frequency.setValueAtTime(150 + this.timbreRandom() * 40, time);
+          oscTone.frequency.exponentialRampToValueAtTime(80, time + 0.08);
+          const toneGain = this.voiceNode('createGain');
+          toneGain.gain.setValueAtTime(0, time);
+        toneGain.gain.linearRampToValueAtTime(0.3, time + 0.003);
+          toneGain.gain.exponentialRampToValueAtTime(0.01, time + 0.092);
+          toneGain.gain.linearRampToValueAtTime(0, time + 0.1);
+          oscTone.connect(toneGain);
+          toneGain.connect(gainNode);
+          oscTone.start(time);
+          oscTone.stop(time + 0.1);
+        }
+      }
+
+      playClosedHat(time) {
+        const gainNode = this.voiceNode('createGain');
+        const hipass = this.voiceNode('createBiquadFilter');
+        hipass.type = "highpass";
+        hipass.frequency.value = 5000 + this.timbreRandom() * 1500;
+        hipass.Q.value = 2 + this.timbreRandom() * 2;
+        const noise = this.voiceNode('createBufferSource');
+        noise.buffer = this.noiseBuffer;
+        noise.connect(hipass);
+        hipass.connect(gainNode);
+        gainNode.connect(this.masterGain);
+        gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(0.25, time + 0.003);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.022);
+        gainNode.gain.linearRampToValueAtTime(0, time + 0.025);
+        noise.start(time, this.noiseRandom() * (2 - 0.025), 0.025);
+        noise.stop(time + 0.025);
+      }
+
+      playOpenHat(time) {
+        const gainNode = this.voiceNode('createGain');
+        gainNode.connect(this.masterGain);
+        let duration = 0.025 + this.timbreRandom() * 0.05;
+        switch (this.openHatTimbre) {
+          case 'metallic':
+            const bandpass = this.voiceNode('createBiquadFilter');
+            bandpass.type = "bandpass";
+            bandpass.frequency.value = 1000 + this.timbreRandom() * 1000;
+            bandpass.Q.value = 1.5 + this.timbreRandom() * 2;
+            const baseFreq = 200 + this.timbreRandom() * 100;
+            for (let i = 0; i < 5; i++) {
+              const osc = this.voiceNode('createOscillator');
+              osc.type = 'square';
+              osc.frequency.value = baseFreq * (i * 1.5 + 1) * (1 + (this.timbreRandom() - 0.5) * 0.05);
+              osc.connect(bandpass);
+              osc.start(time);
+              osc.stop(time + duration);
+            }
+            bandpass.connect(gainNode);
+            gainNode.gain.setValueAtTime(0, time);
+            gainNode.gain.linearRampToValueAtTime(0.075, time + 0.008);
+            gainNode.gain.exponentialRampToValueAtTime(0.001, time + duration - 0.010);
+            gainNode.gain.linearRampToValueAtTime(0, time + duration);
+            break;
+          case 'splash':
+            duration = 0.3;
+            const noiseSplash = this.voiceNode('createBufferSource');
+            noiseSplash.buffer = this.noiseBuffer;
+            const filterSplash = this.voiceNode('createBiquadFilter');
+            filterSplash.type = "bandpass";
+            filterSplash.frequency.value = 4000 + this.timbreRandom() * 1500;
+            filterSplash.Q.value = 2.5 + this.timbreRandom() * 3;
+            noiseSplash.connect(filterSplash);
+            filterSplash.connect(gainNode);
+            gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(0.25, time + 0.003);
+            gainNode.gain.exponentialRampToValueAtTime(0.001, time + duration - 0.006);
+            gainNode.gain.linearRampToValueAtTime(0, time + duration);
+            noiseSplash.start(time, this.noiseRandom() * (2 - duration), duration);
+            noiseSplash.stop(time + duration);
+            break;
+            case 'tick':
+              duration = 0.125;
+              const oscTick = this.voiceNode('createOscillator');
+              oscTick.type = 'triangle';
+              const startFreqTick = 250 + this.timbreRandom() * 200;
+              const minFreq = 10;
+              const endFreqTick = Math.max(minFreq, startFreqTick / 4);
+
+              oscTick.frequency.setValueAtTime(startFreqTick, time);
+              oscTick.frequency.exponentialRampToValueAtTime(endFreqTick, time + duration * 0.8);
+
+              oscTick.connect(gainNode);
+              gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(0.25, time + 0.003);
+              gainNode.gain.exponentialRampToValueAtTime(0.001, time + duration - 0.006);
+            gainNode.gain.linearRampToValueAtTime(0, time + duration);
+              oscTick.start(time);
+              oscTick.stop(time + duration);
+              break;
+          default:
+            this.openHatTimbre = 'metallic';
+            this.playOpenHat(time);
+            return;
+        }
+      }
+
+      playTom(time) {
+        const osc = this.voiceNode('createOscillator');
+        const gainNode = this.voiceNode('createGain');
+        osc.type = 'sine';
+        const baseFreq = 50 + this.timbreRandom() * 25;
+        osc.frequency.setValueAtTime(baseFreq * 1.8, time);
+        osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.8, time + 0.2);
+        gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(0.9, time + 0.012);
+        gainNode.gain.exponentialRampToValueAtTime(0.01, time + 0.238);
+        gainNode.gain.linearRampToValueAtTime(0, time + 0.25);
+        osc.connect(gainNode);
+        gainNode.connect(this.masterGain);
+        osc.start(time);
+        osc.stop(time + 0.25);
+      }
+
+      playBass(time, step) {
+        // Give deep notes nearly a full 20 Hz cycle to fade where lookahead permits.
+        // If a scheduler tick arrives late, allow a tiny soft overlap instead of a hard cut.
+        const previous = this.lastBassVoice;
+        if (previous && previous.endTime > time) {
+          const releaseAt = Math.max(this.audioCtx.currentTime, previous.startTime, time - 0.040);
+          const releaseEnd = Math.max(time, releaseAt + 0.012);
+          if (releaseEnd < previous.endTime) {
+            smoothGain(previous.choke.gain, 0, releaseAt, releaseEnd - releaseAt);
+            previous.osc.stop(releaseEnd);
+            previous.endTime = releaseEnd;
+          }
+        }
+        const osc = this.voiceNode('createOscillator');
+        const filter = this.voiceNode('createBiquadFilter');
+        const gainNode = this.voiceNode('createGain');
+        const choke = this.voiceNode('createGain');
+        osc.type = "sine";
+        const scaleNotes = this.scales[this.currentScale];
+        const noteIndex = Math.floor(this.timbreRandom() * (scaleNotes.length / 3));
+        const octaveDrop = this.timbreRandom() < 0.8 ? 12 : (this.timbreRandom() < 0.4 ? 24 : 0);
+        const note = this.baseNote + scaleNotes[noteIndex] - octaveDrop;
+        let freq = 440 * Math.pow(2, (note - 69) / 12);
+        // Fold sub-audible pitches up by octaves, preserving the pitch class.
+        while (freq < 20) freq *= 2;
+        osc.frequency.value = freq;
+
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(freq * (this.timbreRandom() * 2 + 1.2), time);
+        filter.frequency.exponentialRampToValueAtTime(freq * (this.timbreRandom() * 0.8 + 0.8), time + 0.15);
+        filter.Q.value = 0.3 + this.timbreRandom() * 0.4;
+        osc.connect(filter);
+        filter.connect(gainNode);
+        gainNode.connect(choke);
+        choke.connect(this.subBus);
+        const duration = (60 / this.bpm) * (this.timbreRandom() < 0.6 ? 1.5 : 2.0);
+        const peak = 0.68 * this.bassGroove;
+        const release = Math.min(0.12, duration * 0.25);
+        gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(peak, time + 0.022);
+        gainNode.gain.setValueAtTime(peak, time + duration - release);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, time + duration - 0.012);
+        gainNode.gain.linearRampToValueAtTime(0, time + duration);
+        osc.start(time);
+        osc.stop(time + duration);
+        this.lastBassVoice = { osc, choke, startTime: time, endTime: time + duration };
+      }
+
+      playStab(time, step) {
+        const p = this.synthProfile, r = this.timbreRandom;
+        const degrees = this.synthDegrees, n = degrees.length;
+        const phraseStep = (this.barCounter % 2)*16 + step;
+        const hit = this.synthPattern.slice(0,phraseStep).filter(Boolean).length;
+        const degree = this.synthMotif[hit % this.synthMotif.length];
+        const noteAt = d => degrees[((d%n)+n)%n] + 12*Math.floor(d/n);
+        const beat = 60/this.bpm;
+        const slide = r() < p.slide;
+        const duration = Math.max(.075, beat*(p.length[0] + r()*(p.length[1]-p.length[0]) + (slide ? .38 : 0)));
+        const chord = !slide && r() < p.chord;
+        // Build chords from scale degrees, not random semitone offsets.
+        const offsets = chord ? (r()<.55 ? [0,2,4] : [0,3,5]) : [0];
+        if (chord && r()<.28) offsets.push(6);
+        const unique = [...new Set(offsets.map(x => noteAt(degree+x)))];
+        const root = this.baseNote + this.synthRegister;
+        const wave = this.synthWave;
+        const accent = p.rhythm.includes(step) && (step%4===2 || step===0) ? 1.12 : .85;
+        for (let i=0;i<unique.length;i++) {
+          const osc=this.voiceNode('createOscillator'), filter=this.voiceNode('createBiquadFilter'), gain=this.voiceNode('createGain');
+          osc.type=wave;
+          const note=root+unique[i];
+          // Keep low synth voicings out of the dedicated bass register.
+          const voicedNote=note+12*Math.max(0,Math.ceil((48-note)/12));
+          const freq=440*Math.pow(2,(voicedNote-69)/12);
+          osc.frequency.setValueAtTime(freq,time);
+          if(slide) {
+            const fromDegree=degree+(r()<.5?-1:1);
+            const start=freq*Math.pow(2,(noteAt(fromDegree)-noteAt(degree))/12);
+            osc.frequency.setValueAtTime(start,time);
+            osc.frequency.exponentialRampToValueAtTime(freq,time+duration*.42);
+          } else if(i>0) osc.detune.value=(r()-.5)*5;
+          filter.type='lowpass'; filter.Q.value=p.q*(slide?1.25:1)*(.85+r()*.3);
+          const cutoff=Math.min(10500,Math.max(220,freq*p.bright*(.75+r()*.55)));
+          filter.frequency.setValueAtTime(cutoff,time);
+          filter.frequency.exponentialRampToValueAtTime(Math.max(160,Math.min(cutoff*.8,freq*(wave==='sine'?2:1.15))),time+duration*.9);
+          const peak=.13*accent*(wave==='sine'||wave==='triangle'?1.15:1)/unique.length;
+          const attack=Math.min(duration*.18,wave==='sine'? .022 : .009);
+          gain.gain.setValueAtTime(0,time);
+          gain.gain.linearRampToValueAtTime(peak,time+attack);
+          gain.gain.linearRampToValueAtTime(peak*.78,time+duration*.31);          
+          gain.gain.exponentialRampToValueAtTime(.0001,time+duration-.008);
+          gain.gain.linearRampToValueAtTime(0,time+duration);
+          osc.connect(filter); filter.connect(gain); gain.connect(this.masterGain);
+          osc.start(time); osc.stop(time+duration);
+        }
+      }
+
+      playGunshot(time) {
+        const burstGain = this.voiceNode('createGain');
+        burstGain.gain.setValueAtTime(0, time);
+        burstGain.gain.linearRampToValueAtTime(1.8, time + 0.003);
+        burstGain.gain.exponentialRampToValueAtTime(0.01, time + 0.142);
+        burstGain.gain.linearRampToValueAtTime(0, time + 0.15);
+
+        const noise = this.voiceNode('createBufferSource');
+        const bufferSize = this.audioCtx.sampleRate * 0.15;
+        const buffer = this.audioCtx.createBuffer(1, bufferSize, this.audioCtx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = (this.sfxRandom() * 2 - 1) * Math.pow(1 - i / bufferSize, 0.5);
+        }
+        noise.buffer = buffer;
+
+        const bandpass = this.voiceNode('createBiquadFilter');
+        bandpass.type = 'bandpass';
+        bandpass.frequency.value = 700 + this.sfxRandom() * 500;
+        bandpass.Q.value = 0.8 + this.sfxRandom() * 0.5;
+
+        noise.connect(bandpass);
+        bandpass.connect(burstGain);
+        burstGain.connect(this.masterGain);
+
+        noise.start(time);
+        noise.stop(time + 0.5);
+      }
+
+      playRewind(time) {
+        const duration = 0.35 + this.sfxRandom() * 0.25;
+        const gainNode = this.voiceNode('createGain');
+        gainNode.gain.setValueAtTime(0.0, time);
+        gainNode.gain.linearRampToValueAtTime(0.5, time + duration * 0.1);
+        gainNode.gain.setValueAtTime(0.5, time + duration * 0.8);
+        gainNode.gain.exponentialRampToValueAtTime(0.01, time + duration - 0.010);
+        gainNode.gain.linearRampToValueAtTime(0, time + duration);
+
+        const noise = this.voiceNode('createBufferSource');
+        noise.buffer = this.noiseBuffer;
+
+        const bandpass = this.voiceNode('createBiquadFilter');
+        bandpass.type = 'bandpass';
+        bandpass.Q.value = 4 + this.sfxRandom() * 4;
+        bandpass.frequency.setValueAtTime(150 + this.sfxRandom() * 100, time);
+        bandpass.frequency.exponentialRampToValueAtTime(7000 + this.sfxRandom() * 3000, time + duration * 0.95);
+
+        noise.connect(bandpass);
+        bandpass.connect(gainNode);
+        gainNode.connect(this.masterGain);
+
+        noise.start(time, this.noiseRandom() * (2 - duration), duration);
+        noise.stop(time + duration);
+      }
+
+      // SFX: PlayPop, PlayZap, PlayCollect, PlayInvalid, PlayWhoosh
+      playPop(time) {
+        const osc = this.voiceNode('createOscillator');
+        const gainNode = this.voiceNode('createGain');
+        osc.type = 'triangle';
+        const startFreq = 2000 + this.sfxRandom() * 1000;
+        osc.frequency.setValueAtTime(startFreq, time);
+        osc.frequency.exponentialRampToValueAtTime(startFreq * 0.2, time + 0.08); // Quick fall
+        gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(0.3, time + 0.003);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.094);
+        gainNode.gain.linearRampToValueAtTime(0, time + 0.1);
+        osc.connect(gainNode);
+        gainNode.connect(this.masterGain);
+        osc.start(time);
+        osc.stop(time + 0.1);
+      }
+
+      playZap(time) {
+        const osc = this.voiceNode('createOscillator');
+        const gainNode = this.voiceNode('createGain');
+        const filter = this.voiceNode('createBiquadFilter');
+
+        osc.type = 'sawtooth';
+        const startFreq = 100 + this.sfxRandom() * 50;
+        osc.frequency.setValueAtTime(startFreq, time);
+        osc.frequency.linearRampToValueAtTime(800 + this.sfxRandom() * 400, time + 0.1);
+
+        filter.type = 'highpass';
+        filter.frequency.setValueAtTime(startFreq * 0.8, time);
+        filter.frequency.linearRampToValueAtTime(osc.frequency.value * 1.5, time + 0.1);
+        filter.Q.value = 5;
+
+        gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(0.4, time + 0.003);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.144);
+        gainNode.gain.linearRampToValueAtTime(0, time + 0.15);
+
+        osc.connect(filter);
+        filter.connect(gainNode);
+        gainNode.connect(this.masterGain);
+
+        osc.start(time);
+        osc.stop(time + 0.15);
+      }
+
+      playCollect(time) { // For when a match completes
+        const osc = this.voiceNode('createOscillator');
+        const gainNode = this.voiceNode('createGain');
+        osc.type = 'sine';
+        const startFreq = 400 + this.sfxRandom() * 100;
+        osc.frequency.setValueAtTime(startFreq, time);
+        osc.frequency.linearRampToValueAtTime(startFreq * 1.2, time + 0.05);
+        osc.frequency.exponentialRampToValueAtTime(startFreq * 1.5, time + 0.2);
+        gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(0.5, time + 0.003);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.2);
+        gainNode.gain.linearRampToValueAtTime(0, time + 0.3);
+        osc.connect(gainNode);
+        gainNode.connect(this.masterGain);
+        osc.start(time);
+        osc.stop(time + 0.3);
+      }
+
+      playInvalid(time) { // For an invalid move or deselection
+        const osc = this.voiceNode('createOscillator');
+        const gainNode = this.voiceNode('createGain');
+        osc.type = 'square';
+        const startFreq = 33 + this.sfxRandom() * 60;
+        osc.frequency.setValueAtTime(startFreq, time);
+        osc.frequency.exponentialRampToValueAtTime(startFreq * 0.5, time + 0.15); // Fall in pitch
+        gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(0.3, time + 0.003);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.113);
+        gainNode.gain.linearRampToValueAtTime(0, time + 0.125);
+        osc.connect(gainNode);
+        gainNode.connect(this.masterGain);
+        osc.start(time);
+        osc.stop(time + 0.125);
+      }
+
+      playWhoosh(time) {
+        const noise = this.voiceNode('createBufferSource');
+        const bufferSize = this.audioCtx.sampleRate * 0.3;
+        const buffer = this.audioCtx.createBuffer(1, bufferSize, this.audioCtx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = (this.sfxRandom() * 2 - 1) * Math.pow(1 - i / bufferSize, 0.5);
+        noise.buffer = buffer;
+
+        const filter = this.voiceNode('createBiquadFilter');
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(500, time);
+        filter.frequency.linearRampToValueAtTime(5000, time + 0.15); // Sweep up
+        filter.Q.value = 1;
+
+        const gain = this.voiceNode('createGain');
+        gain.gain.setValueAtTime(0.0, time);
+        gain.gain.linearRampToValueAtTime(0.2, time + 0.05);
+        gain.gain.exponentialRampToValueAtTime(0.001, time + 0.292);
+        gain.gain.linearRampToValueAtTime(0, time + 0.3);
+
+        noise.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.masterGain);
+        noise.start(time);
+        noise.stop(time + 0.3);
+      }
+      // END SFX
+      voiceNode(type) {
+        const node = this.audioCtx[type]();
+        const group = this.voiceGroup;
+        if (group) {
+          group.nodes.push(node);
+          if (type === 'createOscillator' || type === 'createBufferSource') {
+            group.pending++;
+            node.onended = () => { if (--group.pending === 0) this.releaseVoice(group); };
+          }
+        }
+        return node;
+      }
+      releaseVoice(group) {
+        if (this.lastBassVoice && group.nodes.includes(this.lastBassVoice.osc)) this.lastBassVoice = null;
+        for (const node of group.nodes) { try { node.disconnect(); } catch {} }
+        this.voiceGroups.delete(group);
+      }
+      withVoice(fn, args) {
+        if (this.disposed || this.retiring || this.muted || this.gamePaused) return;
+        if (this.voiceGroup) return fn.apply(this, args);
+        const group = { nodes: [], pending: 0 };
+        this.voiceGroups.add(group);
+        this.voiceGroup = group;
+        try { return fn.apply(this, args); }
+        finally { this.voiceGroup = null; if (!group.pending) this.releaseVoice(group); }
+      }
+
+      nextStep() {
+        const secondsPerBeat = 15.0 / this.bpm; // 16th note duration
+        this.currentStep = (this.currentStep + 1) % this.sequenceLength;
+        this.nextNoteTime += secondsPerBeat;
+        if (this.currentStep === 0) {
+          this.barCounter++;
+          if (this.barCounter % 4 === 0) {
+            this.chooseSynthPhrase();
+            this.chooseEchoPhrase();
+          }
+          this._regenerateStabSequence();
+          // Periodically regenerate parts, but keep it subtle for game music
+          if (this.barCounter % 4 === 0 && this.random() < 0.2) {
+            if (this.random() < 0.5) this._regenerateBassSequence();
+            if (this.random() < 0.5) this._regenerateStabSequence();
+            if (this.random() < 0.3) this._regenerateClosedHatSequence();
+          }
+        }
+      }
+
+      scheduler() {
+        if (!this.isPlaying || this.disposed || this.retiring || this.gamePaused) return;
+        clearTimeout(this.timerID);
+        // Only schedule if audio context is running
+        if (this.audioCtx.state === 'running') {
+          this.updateMusicalEnergy(); // Update energy and apply to audio params
+
+          const now = this.audioCtx.currentTime;
+          // Never schedule a backlog of expired notes after a blocked main thread.
+          if (this.nextNoteTime < now - 2) {
+            const missed = Math.floor((now - this.nextNoteTime) / (15 / this.bpm));
+            this.barCounter += Math.floor((this.currentStep + missed) / this.sequenceLength);
+            this.currentStep = (this.currentStep + missed) % this.sequenceLength;
+            this.nextNoteTime += missed * 15 / this.bpm;
+          }
+          while (this.nextNoteTime < now + 0.008) this.nextStep();
+          while (this.nextNoteTime < now + this.scheduleAheadTime) {
+            const step = this.currentStep;
+            const playTime = this.nextNoteTime;
+
+            this.playSoundsForStep(step, playTime);
+
+            this.nextStep();
+          }
+        } else {
+          console.warn("AudioContext is not running. Suspending scheduler.");
+        }
+        this.timerID = setTimeout(this.scheduler, 25);
+      }
+
+      playSoundsForStep(step, playTime) {
+        let isStrongBeat = false; // Flag to indicate a strong beat for visual sync
+
+        if (this.kickSequence[step]) {
+          this.playKick(playTime);
+          isStrongBeat = true; // Kick is a strong beat
+        }
+        if (this.clapSequence[step]) this.playClap(playTime);
+        if (this.closedHatSequence[step]) this.playClosedHat(playTime);
+
+        let hatsMuted = false;
+        const playBars = this.openHatPlayDuration;
+        const muteBars = this.openHatMuteDuration;
+
+        if (playBars <= 0) {
+          hatsMuted = true;
+        } else if (muteBars <= 0) {
+          hatsMuted = false;
+        } else {
+          const cycleLen = playBars + muteBars;
+          const barInCycle = this.barCounter % cycleLen;
+          hatsMuted = barInCycle >= playBars;
+        }
+
+        if (this.openHatSequence[step] && !hatsMuted) {
+          this.playOpenHat(playTime);
+        }
+
+        if (this.tomSequence[step]) this.playTom(playTime);
+        if (this.bassSequence[step]) {
+          this.playBass(playTime, step);
+          isStrongBeat = true; // Bass is also a strong beat
+        }
+        if (this.synthPattern[(this.barCounter % 2)*16 + step]) this.playStab(playTime, step);
+
+        // Update lastBeatTime if a kick or bass was played
+        if (isStrongBeat) {
+          this.lastBeatTime = playTime;
+          // console.log("Beat detected at:", playTime.toFixed(3), " (Audio Time)"); // Debug: log beat detection
+        }
+      }
+
+
+      async start() {
+        if (this.isPlaying || this.starting || this.disposed) return; // Prevent multiple starts
+        this.starting = true;
+
+        // Always attempt to resume/start the context on user interaction
+        if (this.audioCtx.state === 'suspended' || this.audioCtx.state === 'interrupted') {
+          try {
+            await this.audioCtx.resume();
+            // console.log("AudioContext resumed successfully.");
+          } catch (e) {
+            this.starting = false;
+            console.error("Failed to resume AudioContext:", e);
+            // If resume fails, don't proceed to start the scheduler
+            return;
+          }
+        }
+
+        // A replaced engine may have been disposed during resume().
+        this.starting = false;
+        if (this.disposed || this.retiring) return;
+        if (this.audioCtx.state === 'running') {
+          this.isPlaying = true;
+          this.currentStep = 0; // Schedule the downbeat first
+          this.nextNoteTime = this.audioCtx.currentTime + 0.05; // Schedule first note slightly in future
+          this.barCounter = 0;
+          this.scheduler(); // Start the scheduler loop
+          // console.log("Audio system started and scheduler initiated.");
+        } else {
+          console.warn("AudioContext is not running after resume attempt. State:", this.audioCtx.state);
+          // This could happen if permission was denied, or some other browser issue.
+        }
+      }
+
+      stop() {
+        if (!this.isPlaying) return;
+        this.isPlaying = false;
+        clearTimeout(this.timerID);
+        // Also suspend the audio context to release resources
+        if (this.audioCtx.state === 'running') {
+          this.audioCtx.suspend().then(() => {
+            console.log("AudioContext suspended.");
+          });
+        }
+      }
+      setBPM(value) {
+        this.bpm = parseFloat(value);
+        for (const lane of this.echoLanes) lane.delay.delayTime.value = 60 / this.bpm * lane.beats;
+      }
+    } // END AUDIO SYSTEM
+
+    // Scope temporary Web Audio graphs to one voice, not to the whole session.
+    for (const name of Object.getOwnPropertyNames(AudioSystem.prototype)) {
+      if (!/^play[A-Z]/.test(name) || name === 'playSoundsForStep') continue;
+      const original = AudioSystem.prototype[name];
+      AudioSystem.prototype[name] = function(...args) { return this.withVoice(original, args); };
+    }
+
+    // ======== WINGBEAT GAME ========
+    // GameAudio queues scheduled steps for the game's audible beat clock.
+    // Each new session can also replace the previous soundtrack.
+    class GameAudio extends AudioSystem {
+      constructor(seed = newSeed()) {
+        super(seed);
+        this.stepEvents = [];
+        this.disposed = false;
+        this.muted = false;
+        this.retiring = false;
+        this.wavReady = prepareWavTap(this);
+      }
+      setMuted(muted) {
+        this.muted = muted;
+        smoothGain(
+          this.outputGain.gain,
+          muted ? 0 : volume,
+          this.audioCtx.currentTime,
+          muted ? 0.15 : 0.04
+        );
+      }
+      retire() {
+        this.retiring = true;
+        this.isPlaying = false;
+        clearTimeout(this.timerID);
+        this.stepEvents.length = 0;
+        smoothGain(this.outputGain.gain, 0, this.audioCtx.currentTime, 0.18);
+        retiringEngines.add(this);
+        this.retireTimer = setTimeout(() => this.dispose(), 240);
+      }
+      dispose() {
+        if (this.disposed) return;
+        this.disposed = true;
+        detachVideoAudio(this);
+        detachWavTap(this);
+        clearTimeout(this.retireTimer);
+        retiringEngines.delete(this);
+        for (const group of this.voiceGroups) this.releaseVoice(group);
+        this.isPlaying = false;
+        clearTimeout(this.timerID);
+        this.stepEvents.length = 0;
+        this.outputGain.gain.cancelScheduledValues(this.audioCtx.currentTime);
+        this.outputGain.gain.value = 0;
+        if (this.audioCtx.state !== 'closed') {
+          this.audioCtx.close().catch(err => console.warn('Could not close old audio context:', err));
+        }
+      }
+      playSoundsForStep(step, playTime) {
+        super.playSoundsForStep(step, playTime);
+        this.stepEvents.push({ step, time: playTime, strong: this.lastBeatTime === playTime });
+        if (this.stepEvents.length > 64) this.stepEvents.splice(0, this.stepEvents.length - 64);
+      }
+    }
+
+    const retiringEngines = new Set();
+    const clayPalette = ['#4e0a1e', '#85122f', '#b81f47', '#e53965', '#f37792', '#f9aec1', '#fde0e8'];
+
+    const WORLD_H = 600;
+    const GRAVITY = 1500;
+    const FLAP_V = -440;
+    const MAX_FALL = 720;
+    const BIRD_SIZE = 36;
+    const BIRD_R = 15;
+    const COL_W = 60;
+    const BLOCK = 52;
+    const BLOCK_GAP = 8;
+    const GAP_H = 170;
+    const PIPE_SPACING = 255; // world units between columns, the same at any tempo
+    const SPAWN_EVERY_STEPS = 8; // one column every two beats
+    const SCALE_CHANGE_EVERY = 10; // new musical scale every 10 points
+
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const muteButton = document.getElementById('muteButton');
+    const pauseButton = document.getElementById('pauseButton');
+
+    let dpr = 1, viewW = 0, viewH = 0, viewScale = 1, worldW = 0;
+
+    function resize() {
+      // Use the same dynamic viewport dimensions as the rendered canvas.
+      const { width, height } = canvas.getBoundingClientRect();
+      if (width <= 0 || height <= 0) return;
+      const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (width === viewW && height === viewH && nextDpr === dpr) return;
+      const oldWorldW = worldW;
+      dpr = nextDpr;
+      viewW = width;
+      viewH = height;
+      canvas.width = Math.round(viewW * dpr);
+      canvas.height = Math.round(viewH * dpr);
+      viewScale = viewH / WORLD_H;
+      worldW = viewW / viewScale;
+      if (oldWorldW > 0) {
+        const shift = Math.min(worldW * 0.28, 260) - Math.min(oldWorldW * 0.28, 260);
+        for (const col of columns) col.x += shift;
+        for (const p of particles) p.x += shift;
+      }
+    }
+    // Resize listeners are installed after game state is initialized.
+
+    // Same superellipse as the GridClash squircles (exponent 0.5)
+    const SQ_POINTS = (() => {
+      const pts = [];
+      const n = 48;
+      for (let i = 0; i < n; i++) {
+        const t = (i / n) * Math.PI * 2;
+        const c = Math.cos(t), s = Math.sin(t);
+        pts.push([Math.sign(c) * Math.sqrt(Math.abs(c)), Math.sign(s) * Math.sqrt(Math.abs(s))]);
+      }
+      return pts;
+    })();
+
+    const squircle = new Path2D();
+    SQ_POINTS.forEach(([x,y], i) => i ? squircle.lineTo(x / 2, y / 2) : squircle.moveTo(x / 2, y / 2));
+    squircle.closePath();
+    function squirclePath(x, y, w, h, rot = 0) {
+      ctx.save(); ctx.translate(x, y); if (rot) ctx.rotate(rot);
+      ctx.scale(w, h); ctx.fill(squircle); ctx.restore();
+    }
+    const gridTile = document.createElement('canvas');
+    gridTile.width = gridTile.height = 40;
+    const gridCtx = gridTile.getContext('2d');
+    gridCtx.fillStyle = '#f9aec1';
+    // Tile centered on original grid intersection, with wrapped horizontal edge.
+    gridCtx.fillRect(0, 18.5, 1.5, 3);
+    gridCtx.fillRect(38.5, 18.5, 1.5, 3);
+    const gridPattern = ctx.createPattern(gridTile, 'repeat');
+
+    // ======== STEREO PCM WAV CAPTURE ========
+    // A silent branch after outputGain records the exact engine mix, including
+    // master volume, SFX and wet tails, without altering the speaker path.
+    const WAV_LIMIT_SECONDS = 600;
+    const WAV_WORKLET = `
+      class WingbeatPCM extends AudioWorkletProcessor {
+        constructor() {
+          super(); this.n = 0; this.left = new Float32Array(2048); this.right = new Float32Array(2048);
+          this.port.onmessage = e => { if (e.data === 'flush') this.flush(); };
+        }
+        flush() {
+          if (!this.n) return;
+          const left = this.left.slice(0, this.n), right = this.right.slice(0, this.n);
+          this.port.postMessage({frame:this.first,left,right}, [left.buffer,right.buffer]); this.n = 0;
+        }
+        process(inputs) {
+          const channels = inputs[0];
+          if (!channels || !channels[0]) return true;
+          const l = channels[0], r = channels[1] || l;
+          for (let i = 0; i < l.length; i++) {
+            if (!this.n) this.first = currentFrame + i;
+            this.left[this.n] = l[i]; this.right[this.n++] = r[i];
+            if (this.n === this.left.length) this.flush();
+          }
+          return true; // Output is deliberately silent; speakers use the original path.
+        }
+      }
+      registerProcessor('wingbeat-pcm', WingbeatPCM);`;
+    let wavRecording = null;
+
+    function prepareWavTap(engine) {
+      const actx = engine.audioCtx;
+      if (!actx.audioWorklet || typeof AudioWorkletNode === 'undefined') return Promise.resolve(false);
+      let url;
+      try {
+        url = URL.createObjectURL(new Blob([WAV_WORKLET], {type:'application/javascript'}));
+        return actx.audioWorklet.addModule(url).then(() => true, () => false).finally(() => URL.revokeObjectURL(url));
+      } catch { if (url) URL.revokeObjectURL(url); return Promise.resolve(false); }
+    }
+
+    function captureWavBlock(rec, track, frame, left, right) {
+      if (rec.finished || rec.capped || !left.length) return;
+      if (track.anchor === null) track.anchor = nowSec() - track.engine.audioCtx.currentTime;
+      const start = Math.round((track.anchor + frame / track.rate - rec.startedAt) * rec.rate);
+      const end = Math.round((track.anchor + (frame + left.length) / track.rate - rec.startedAt) * rec.rate);
+      if (start >= rec.maxFrames) { rec.capped = true; return; }
+      if (end > 0 && end > start) rec.blocks.push({start,end,left,right});
+      rec.lastFrame = Math.max(rec.lastFrame, Math.min(end, rec.maxFrames));
+    }
+
+    async function attachWavTap(engine, rec = wavRecording) {
+      if (!rec || rec.stopping || rec.finished || engine.disposed || rec.tracks.has(engine)) return;
+      const track = {engine,rate:engine.audioCtx.sampleRate,anchor:null,node:null,silent:null,nextFrame:null};
+      rec.tracks.set(engine, track);
+      const useWorklet = await engine.wavReady;
+      if (rec.stopping || rec.finished || rec.capped || engine.disposed || rec.tracks.get(engine) !== track) return;
+      const actx = engine.audioCtx;
+      try {
+        if (useWorklet) {
+          try {
+            const node = new AudioWorkletNode(actx, 'wingbeat-pcm', {numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2],channelCount:2,channelCountMode:'explicit'});
+            node.port.onmessage = e => captureWavBlock(rec, track, e.data.frame, e.data.left, e.data.right);
+            track.node = node; track.worklet = true;
+          } catch { /* fall back if an iframe blocks the worklet */ }
+        }
+        if (!track.node) {
+          const node = actx.createScriptProcessor(2048,2,2);
+          node.onaudioprocess = e => {
+            const input = e.inputBuffer;
+            if (track.nextFrame === null) track.nextFrame = Math.max(0, Math.round(actx.currentTime * track.rate) - input.length);
+            const frame = track.nextFrame; track.nextFrame += input.length;
+            captureWavBlock(rec, track, frame, new Float32Array(input.getChannelData(0)), new Float32Array(input.getChannelData(1)));
+          };
+          track.node = node;
+        }
+        if (actx.state === 'running') track.anchor = nowSec() - actx.currentTime;
+        // Zero-gain sink guarantees that the recorder never doubles the mix.
+        track.silent = actx.createGain(); track.silent.gain.value = 0;
+        engine.outputGain.connect(track.node); track.node.connect(track.silent); track.silent.connect(actx.destination);
+      } catch (err) { console.warn('WAV recording tap unavailable:', err); detachWavTap(engine, rec); }
+    }
+
+    function detachWavTap(engine, rec = wavRecording) {
+      const track = rec?.tracks.get(engine);
+      if (!track) return;
+      rec.tracks.delete(engine);
+      if (!track.node) return;
+      try { engine.outputGain.disconnect(track.node); } catch {}
+      try { track.node.disconnect(); track.silent?.disconnect(); } catch {}
+      if (track.worklet) {
+        // Allow queued PCM messages to arrive after an engine is retired.
+        try { track.node.port.postMessage('flush'); } catch {}
+        setTimeout(() => { track.node.port.onmessage = null; track.node.port.close(); }, 150);
+      } else track.node.onaudioprocess = null;
+    }
+
+    function encodeWav(rec, frames) {
+      // Sum overlapping engine taps during live-remix crossfades.
+      const mix = new Float32Array(frames * 2);
+      for (const {start,end,left,right} of rec.blocks) {
+        const lo = Math.max(0,start), hi = Math.min(frames,end), span = end-start;
+        if (left.length === span) {
+          for (let i=lo;i<hi;i++) { const j=i-start; mix[2*i]+=left[j]; mix[2*i+1]+=right[j]; }
+        } else {
+          for (let i=lo;i<hi;i++) {
+            const t=(i-start)*left.length/span, j=Math.min(left.length-1,Math.floor(t)), k=Math.min(left.length-1,j+1), f=t-j;
+            mix[2*i]+=left[j]+(left[k]-left[j])*f; mix[2*i+1]+=right[j]+(right[k]-right[j])*f;
+          }
+        }
+      }
+      const buffer = new ArrayBuffer(44+frames*4), dv = new DataView(buffer);
+      const str = (at,v) => { for(let i=0;i<v.length;i++) dv.setUint8(at+i,v.charCodeAt(i)); };
+      str(0,'RIFF'); dv.setUint32(4,36+frames*4,true); str(8,'WAVE'); str(12,'fmt ');
+      dv.setUint32(16,16,true); dv.setUint16(20,1,true); dv.setUint16(22,2,true);
+      dv.setUint32(24,rec.rate,true); dv.setUint32(28,rec.rate*4,true); dv.setUint16(32,4,true); dv.setUint16(34,16,true);
+      str(36,'data'); dv.setUint32(40,frames*4,true);
+      for(let i=0;i<mix.length;i++) { const v=Math.max(-1,Math.min(1,mix[i]||0)); dv.setInt16(44+i*2,Math.round(v*(v<0?32768:32767)),true); }
+      return new Blob([buffer],{type:'audio/wav'});
+    }
+
+
+    // ======== GAMEPLAY VIDEO CAPTURE ========
+    // Keep one recording-only audio context and stable audio track across engine swaps.
+    // Each engine supplies its final mix through a MediaStream bridge; no speaker routing.
+    function attachVideoAudio(engine, rec = wavRecording) {
+      const v = rec?.video;
+      if (!v || v.stopped || engine.disposed || v.sources.has(engine)) return;
+      let dest, source;
+      try {
+        dest = engine.audioCtx.createMediaStreamDestination();
+        engine.outputGain.connect(dest);
+        source = v.context.createMediaStreamSource(dest.stream);
+        source.connect(v.destination);
+        v.sources.set(engine, {dest,source});
+      } catch (err) {
+        try { if(dest) engine.outputGain.disconnect(dest); source?.disconnect(); } catch {}
+        dest?.stream.getTracks().forEach(t=>t.stop());
+        console.warn('Video audio bridge unavailable:',err);
+        v.failed = true;
+      }
+    }
+    function detachVideoAudio(engine, rec = wavRecording) {
+      const v = rec?.video, bridge = v?.sources.get(engine);
+      if (!bridge) return;
+      v.sources.delete(engine);
+      try { engine.outputGain.disconnect(bridge.dest); bridge.source.disconnect(); } catch {}
+      bridge.dest.stream.getTracks().forEach(t=>t.stop());
+    }
+    function captureVideoFrame(rec = wavRecording, force = false) {
+      const v = rec?.video;
+      if (!v || v.stopped || (!force && (paused || pauseBusy))) return;
+      const t = performance.now();
+      if (!force && t-v.lastFrame < 1000/30-2) return;
+      v.lastFrame = t;
+      // Capture the actual palette (CSS filters aren't included by captureStream).
+      // Fixed dimensions make resize/fullscreen safe for encoders.
+      const w=v.canvas.width,h=v.canvas.height,scale=Math.min(w/canvas.width,h/canvas.height);
+      const dw=canvas.width*scale,dh=canvas.height*scale;
+      v.ctx.fillStyle='#121210'; v.ctx.fillRect(0,0,w,h);
+      v.ctx.filter=paletteIndex ? `hue-rotate(${paletteHues[paletteIndex]}deg)` : 'none';
+      v.ctx.drawImage(canvas,(w-dw)/2,(h-dh)/2,dw,dh);
+      v.ctx.filter='none';
+    }
+    function startVideoCapture(rec) {
+      if (typeof MediaRecorder === 'undefined' || !canvas.captureStream) return;
+      let v;
+      try {
+        const target=document.createElement('canvas');
+        const scale=Math.min(1,1920/canvas.width,1080/canvas.height);
+        target.width=Math.max(2,Math.floor(canvas.width*scale/2)*2);
+        target.height=Math.max(2,Math.floor(canvas.height*scale/2)*2);
+        const context=new (window.AudioContext||window.webkitAudioContext)({sampleRate:rec.rate});
+        v=rec.video={canvas:target,ctx:target.getContext('2d'),context,sources:new Map(),chunks:[],lastFrame:-Infinity,stopped:false,failed:false};
+        v.destination=context.createMediaStreamDestination();
+        // Resume within the R-key user activation, not after an asynchronous wait.
+        context.resume().catch(()=>{v.failed=true;});
+        for (const engine of [audio,...retiringEngines]) attachVideoAudio(engine,rec);
+        captureVideoFrame(rec,true);
+        v.stream=target.captureStream(30);
+        for (const t of v.destination.stream.getAudioTracks()) v.stream.addTrack(t);
+        const formats=['video/mp4;codecs=avc1.42001f,mp4a.40.2','video/mp4;codecs=avc1,mp4a.40.2','video/webm;codecs=vp8,opus','video/webm;codecs=vp9,opus','video/webm'];
+        for(const mimeType of formats) {
+          if (!MediaRecorder.isTypeSupported(mimeType)) continue;
+          try { v.recorder=new MediaRecorder(v.stream,{mimeType,videoBitsPerSecond:4000000,audioBitsPerSecond:192000}); break; } catch {}
+        }
+        if(!v.recorder) throw new Error('No supported audio/video encoder');
+        v.result=new Promise(resolve=>{v.resolve=resolve;});
+        v.recorder.ondataavailable=e=>{if(e.data.size)v.chunks.push(e.data);};
+        v.recorder.onerror=e=>{v.failed=true; console.warn('Video encoder:',e.error);};
+        v.recorder.onstop=()=>{
+          const type=v.recorder.mimeType||v.chunks[0]?.type||'video/webm';
+          const blob=new Blob(v.chunks,{type}); v.chunks.length=0;
+          cleanupVideoCapture(rec);
+          v.resolve(!v.failed&&blob.size?blob:null);
+        };
+        v.recorder.start(1000);
+      } catch(err) {
+        console.warn('Video recording unavailable; WAV still enabled:',err);
+        if(v){v.failed=true;cleanupVideoCapture(rec);v.resolve?.(null);}
+      }
+    }
+    function cleanupVideoCapture(rec) {
+      const v=rec.video; if(!v)return;
+      v.stopped=true;
+      for(const engine of v.sources.keys())detachVideoAudio(engine,rec);
+      v.stream?.getTracks().forEach(t=>t.stop());
+      v.destination?.stream.getTracks().forEach(t=>t.stop());
+      if(v.context.state!=='closed')v.context.close().catch(()=>{});
+    }
+    function setVideoPaused(paused, rec=wavRecording) {
+      const r=rec?.video?.recorder;
+      if(!r||rec.stopping)return;
+      try { if(paused&&r.state==='recording')r.pause(); else if(!paused&&r.state==='paused')r.resume(); } catch {}
+    }
+    function finishVideoCapture(rec) {
+      const v=rec.video;
+      if(!v?.recorder)return Promise.resolve(null);
+      if(!v.stopped){
+        v.stopped=true;
+        try{if(v.recorder.state!=='inactive')v.recorder.stop();}catch{cleanupVideoCapture(rec);v.resolve?.(null);}
+      }
+      return v.result;
+    }
+    function downloadRecording(blob,name) {
+      const url=URL.createObjectURL(blob),a=document.createElement('a');
+      a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+    }
+    // Store-only ZIP: one browser download, no third-party encoder or compression.
+    // WAV stays lossless; video has already been compressed by MediaRecorder.
+    async function recordingZip(entries) {
+      const table=new Uint32Array(256);
+      for(let n=0;n<256;n++){let c=n;for(let i=0;i<8;i++)c=c&1?0xedb88320^(c>>>1):c>>>1;table[n]=c>>>0;}
+      const parts=[],central=[];let offset=0,centralSize=0;
+      for(const {name,blob} of entries){
+        let crc=0xffffffff;
+        const reader=blob.stream().getReader();
+        while(true){const {value,done}=await reader.read();if(done)break;for(let i=0;i<value.length;i++)crc=table[(crc^value[i])&255]^(crc>>>8);}
+        crc=(crc^0xffffffff)>>>0;
+        const filename=new TextEncoder().encode(name),size=blob.size;
+        const local=new Uint8Array(30+filename.length),l=new DataView(local.buffer);
+        l.setUint32(0,0x04034b50,true);l.setUint16(4,20,true);l.setUint16(6,0x800,true);l.setUint16(12,33,true);l.setUint32(14,crc,true);l.setUint32(18,size,true);l.setUint32(22,size,true);l.setUint16(26,filename.length,true);local.set(filename,30);
+        const dir=new Uint8Array(46+filename.length),d=new DataView(dir.buffer);
+        d.setUint32(0,0x02014b50,true);d.setUint16(4,20,true);d.setUint16(6,20,true);d.setUint16(8,0x800,true);d.setUint16(14,33,true);d.setUint32(16,crc,true);d.setUint32(20,size,true);d.setUint32(24,size,true);d.setUint16(28,filename.length,true);d.setUint32(42,offset,true);dir.set(filename,46);
+        parts.push(local,blob);central.push(dir);offset+=local.length+size;centralSize+=dir.length;
+      }
+      const end=new Uint8Array(22),e=new DataView(end.buffer);
+      e.setUint32(0,0x06054b50,true);e.setUint16(8,entries.length,true);e.setUint16(10,entries.length,true);e.setUint32(12,centralSize,true);e.setUint32(16,offset,true);
+      return new Blob([...parts,...central,end],{type:'application/zip'});
+    }
+
+    function toggleWavRecording() {
+      if (wavRecording) {
+        const rec = wavRecording;
+        if (rec.stopping) return;
+        rec.stopping = true;
+        const videoResult = finishVideoCapture(rec);
+        const cutoff = Math.min(rec.maxFrames, Math.max(0,Math.round((nowSec()-rec.startedAt)*rec.rate)));
+        for (const track of rec.tracks.values()) if (track.worklet) track.node.port.postMessage('flush');
+        // Flush the last partial block before encoding; suspended contexts may not reply.
+        setTimeout(async () => {
+          rec.finished = true;
+          for (const engine of rec.tracks.keys()) detachWavTap(engine,rec);
+          const frames = Math.min(cutoff,rec.lastFrame);
+          const wav = frames ? encodeWav(rec,frames) : null;
+          rec.blocks.length = 0;
+          const video = await videoResult;
+          const name=`WINGBEAT-${rec.seed}-${new Date().toISOString().replace(/[:.]/g,'-')}`;
+          try {
+            if(wav&&video){
+              const ext=video.type.startsWith('video/mp4')?'mp4':'webm';
+              const zip=await recordingZip([{name:name+'.wav',blob:wav},{name:name+'.'+ext,blob:video}]);
+              downloadRecording(zip,name+'.zip');
+            }else if(wav)downloadRecording(wav,name+'.wav');
+            else if(video)downloadRecording(video,name+(video.type.startsWith('video/mp4')?'.mp4':'.webm'));
+          }catch(err){console.warn('Recording export failed:',err);if(wav)downloadRecording(wav,name+'.wav');}
+          finally{if(wavRecording===rec)wavRecording=null;}
+        },150);
+        return;
+      }
+      if (!audio || paused || pauseBusy || audio.audioCtx.state !== 'running') return;
+      const rate = audio.audioCtx.sampleRate;
+      wavRecording = {rate,seed:audio.seed,startedAt:nowSec(),maxFrames:WAV_LIMIT_SECONDS*rate,blocks:[],tracks:new Map(),lastFrame:0,stopping:false,finished:false,capped:false};
+      void attachWavTap(audio);
+      for (const engine of retiringEngines) void attachWavTap(engine);
+      startVideoCapture(wavRecording);
+    }
+
+    // ---- State ----
+    let audio = null;
+    let isMuted = false;
+    let volume = 1, hideHUD = false, paletteIndex = 0;
+    const paletteHues = [0, 80, 155, 220, 290];
+    let savedSeed = null;
+    try {
+      const stored = localStorage.getItem('wingbeat-seed');
+      if (stored !== null && /^\d+$/.test(stored) && Number(stored) <= 0xffffffff) savedSeed = Number(stored);
+    } catch {}
+    let paused = false, pauseBusy = false, pendingAutoPause = false;
+    let scrollSpeed = 0;
+    let accumulator = 0;
+    const FIXED_DT = 1 / 120;
+    let simTime = 0;
+    let particleRandom = seededRandom(1);
+    let visualRandom = seededRandom(2);
+    let pausedAt = 0, pausedTotal = 0;
+    let state = 'ready'; // ready | playing | dead
+    let score = 0;
+    let best = 0;
+    try { best = parseInt(localStorage.getItem('wingbeat-best') || '0', 10) || 0; } catch (e) { best = 0; }
+    let lastScaleCheckpoint = 0;
+    let deathTime = 0;
+    let shake = 0;
+    let pulse = 1;
+    let passFlash = 0;
+    let bgOffset = 0;
+    let lastGapY = WORLD_H / 2;
+
+    const bird = { y: WORLD_H / 2, vy: 0, squish: 0 };
+    let columns = [];
+    const particles = [];
+    const particlePool = [];
+
+    const birdX = () => Math.min(worldW * 0.28, 260);
+    const nowSec = () => ((paused ? pausedAt : performance.now()) - pausedTotal) / 1000;
+
+    function currentSpeed() {
+      if (!audio) return 0;
+      return scrollSpeed || targetSpeed();
+    }
+
+    function targetSpeed() { return audio ? PIPE_SPACING * audio.bpm / (SPAWN_EVERY_STEPS * 15) : 0; }
+    function bindAudio(engine) {
+      engine.audioCtx.addEventListener('statechange', () => {
+        if (audio === engine && !paused && !pauseBusy && engine.isPlaying && engine.audioCtx.state !== 'running') autoPause();
+      });
+    }
+    function energy() {
+      return audio ? audio.currentMusicalEnergy : 0;
+    }
+
+    function reset() {
+      bird.y = WORLD_H / 2;
+      bird.vy = 0;
+      bird.squish = 0;
+      columns = [];
+      score = 0;
+      lastScaleCheckpoint = 0;
+      lastGapY = WORLD_H / 2;
+    }
+
+    function saveBest() {
+      if (score > best) {
+        best = score;
+        try { localStorage.setItem('wingbeat-best', String(best)); } catch (e) { /* storage unavailable */ }
+      }
+    }
+
+    function rerollSession(seed = null, replay = false) {
+      const previous = audio;
+      if (seed === null) {
+        do {
+          seed = newSeed();
+          if (!previous) break;
+          const rng = seededRandom(seed);
+          const bpm = 90 + Math.floor(rng() * 35);
+          const keys = Object.keys(previous.scales);
+          const scale = keys[Math.floor(rng() * keys.length)];
+          const root = 25 + Math.floor(rng() * 26);
+          if (bpm !== previous.bpm && scale !== previous.currentScale && root !== previous.baseNote) break;
+        } while (true);
+      }
+      const next = new GameAudio(seed);
+      next.outputGain.gain.value = 0;
+      next.muted = isMuted && replay;
+      particleRandom = seededRandom(seed ^ 0xA3C42D19);
+      visualRandom = seededRandom(seed ^ 0x43F7C1E3);
+      if (previous && !replay) {
+        next.currentMusicalEnergy = previous.currentMusicalEnergy;
+        next.updateMusicalEnergy();
+      }
+      for (const engine of retiringEngines) engine.dispose();
+      if (previous) previous.retire();
+      audio = next;
+      bindAudio(next);
+      if (wavRecording) { void attachWavTap(next); attachVideoAudio(next); }
+      if (!previous || replay) scrollSpeed = targetSpeed();
+      muteButton.style.display = 'block';
+      pauseButton.style.display = 'block';
+      if (replay) {
+        saveBest();
+        reset(); particles.length = 0; pulse = 1; shake = 0; passFlash = 0; bgOffset = 0;
+        state = 'playing'; bird.vy = FLAP_V; bird.squish = 0.12;
+      }
+      next.start().then(() => {
+        if (audio !== next || next.disposed) return;
+        if (next.audioCtx.state === 'running') smoothGain(next.outputGain.gain, next.muted ? 0 : volume, next.audioCtx.currentTime, 0.18);
+      });
+    }
+
+    function saveSeed() {
+      if (!audio) return;
+      savedSeed = audio.seed;
+      try { localStorage.setItem('wingbeat-seed', String(savedSeed)); } catch {}
+    }
+    function loadSeed() {
+      if (savedSeed === null || paused || pauseBusy) return;
+      rerollSession(savedSeed, true);
+    }
+    function toggleHUD() {
+      hideHUD = !hideHUD;
+      for (const button of [muteButton, pauseButton]) button.style.visibility = hideHUD ? 'hidden' : 'visible';
+    }
+    function cyclePalette() {
+      paletteIndex = (paletteIndex + 1) % paletteHues.length;
+      canvas.style.filter = paletteIndex ? `hue-rotate(${paletteHues[paletteIndex]}deg)` : '';
+    }
+    function adjustVolume(delta) {
+      volume = Math.max(0, Math.min(1, Math.round((volume + delta) * 10) / 10));
+      if (audio) audio.setMuted(isMuted);
+    }
+    function toggleFullscreen() {
+      try {
+        const request = document.fullscreenElement ? document.exitFullscreen?.() : document.documentElement.requestFullscreen?.();
+        request?.catch(() => {});
+      } catch {}
+    }
+
+    function flap() {
+      bird.vy = FLAP_V;
+      bird.squish = 0.12;
+      if (audio) audio.playPop(audio.audioCtx.currentTime + 0.012);
+    }
+
+    function die() {
+      state = 'dead';
+      deathTime = nowSec();
+      shake = 0.35;
+      saveBest();
+      if (audio) {
+        const t = audio.audioCtx.currentTime + 0.012;
+        audio.playInvalid(t);
+        audio.playRewind(t);
+        audio.currentMusicalEnergy = Math.min(audio.currentMusicalEnergy, 0.05);
+      }
+      burst(birdX(), bird.y, '#fde0e8', 60);
+    }
+
+    function spawnColumn(lateBy) {
+      const minY = 130, maxY = WORLD_H - 130;
+      let gapY = lastGapY + (audio.levelRandom() * 2 - 1) * 150;
+      gapY = Math.max(minY, Math.min(maxY, gapY));
+      lastGapY = gapY;
+      // A new clock starts on its own downbeat. Never place a new column
+      // too close to an existing one, even if that beat arrives early.
+      const tail = columns[columns.length - 1];
+      const spawnX = worldW + COL_W - lateBy * currentSpeed();
+      columns.push({
+        x: tail ? Math.max(spawnX, tail.x + PIPE_SPACING) : spawnX,
+        gapY,
+        color: 3 + Math.floor(audio.levelRandom() * 4), // brightest four palette colors at the gap edge
+        passed: false,
+        pop: 0
+      });
+    }
+
+    function onPass(col) {
+      col.passed = true;
+      col.pop = 1;
+      passFlash = 1;
+      score++;
+      const color = clayPalette[col.color];
+      burst(col.x, col.gapY - GAP_H / 2, color, 24);
+      burst(col.x, col.gapY + GAP_H / 2, color, 24);
+      if (audio) {
+        // The longer the run, the bigger each column counts as a combo, so the
+        // music keeps building while you survive (a 4 just holds steady
+        // against the engine's energy decay; it grows by one every 8 points, up to 7)
+        audio.addMatchEnergy(4 + Math.min(3, Math.floor(score / 8)));
+        audio.playCollect(audio.audioCtx.currentTime + 0.012);
+        if (score >= lastScaleCheckpoint + SCALE_CHANGE_EVERY) {
+          lastScaleCheckpoint = score;
+          const keys = Object.keys(audio.scales);
+          let next;
+          do {
+            next = keys[Math.floor(audio.random() * keys.length)];
+          } while (next === audio.currentScale);
+          audio.setScale(next);
+          audio.regenerateAllSequences();
+        }
+      }
+    }
+
+    function burst(x, y, color, count) {
+      for (let i = 0; i < count && particles.length < 480; i++) {
+        const a = particleRandom() * Math.PI * 2;
+        const sp = 60 + particleRandom() * 240;
+        const life = 0.4 + particleRandom() * 0.4;
+        const p = particlePool.pop() || {};
+        Object.assign(p, { x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life, max: life, color, size: 3 + particleRandom() * 4 });
+        particles.push(p);
+      }
+    }
+
+    function hitsColumn(col, bx, by) {
+      const left = col.x - COL_W / 2, right = col.x + COL_W / 2;
+      const gapTop = col.gapY - GAP_H / 2, gapBottom = col.gapY + GAP_H / 2;
+      // Keep the original forgiving collision envelope without allocating rectangles.
+      const dx = Math.max(left - bx, 0, bx - right);
+      if (dx >= BIRD_R) return false;
+      const dy = Math.max(0, Math.min(by - gapTop, gapBottom - by));
+      return dx * dx + dy * dy < BIRD_R * BIRD_R;
+    }
+
+    // ---- Input ----
+    function syncPauseControls() {
+      pauseButton.textContent = paused ? '▶' : '⏸';
+      pauseButton.title = paused ? 'Resume' : 'Pause';
+      pauseButton.setAttribute('aria-label', paused ? 'Resume' : 'Pause');
+      pauseButton.setAttribute('aria-pressed', String(paused));
+      muteButton.disabled = paused || pauseBusy;
+    }
+
+    async function togglePause() {
+      if (!audio || pauseBusy) return;
+      const engine = audio;
+      pauseBusy = true;
+      if (!paused) {
+        for (const engine of retiringEngines) engine.dispose();
+        accumulator = 0;
+        pausedAt = performance.now();
+        paused = true;
+        setVideoPaused(true);
+        engine.gamePaused = true;
+        clearTimeout(engine.timerID);
+        syncPauseControls();
+        try {
+          await engine.audioCtx.suspend();
+        } catch (err) {
+          console.warn('Pause failed:', err);
+          pausedTotal += performance.now() - pausedAt;
+          paused = false;
+          setVideoPaused(false);
+          engine.gamePaused = false;
+          if (engine.isPlaying) engine.scheduler();
+        }
+      } else {
+        try {
+          await engine.audioCtx.resume();
+          if (engine.audioCtx.state !== 'running') throw new Error('Audio did not resume');
+          pausedTotal += performance.now() - pausedAt;
+          paused = false;
+          setVideoPaused(false);
+          accumulator = 0;
+          lastFrame = performance.now();
+          engine.gamePaused = false;
+          engine.lastEnergyTime = engine.audioCtx.currentTime;
+          if (engine.isPlaying) engine.scheduler();
+          else { await engine.start(); if (engine.isPlaying) engine.setMuted(isMuted); }
+        } catch (err) {
+          console.warn('Resume failed:', err);
+        }
+      }
+      pauseBusy = false;
+      syncPauseControls();
+      if (pendingAutoPause || document.hidden) {
+        pendingAutoPause = false;
+        if (!paused) autoPause();
+      }
+      pauseButton.blur();
+    }
+
+    function autoPause() {
+      if (!audio) return;
+      if (pauseBusy) { pendingAutoPause = true; return; }
+      if (paused) return;
+      void togglePause();
+    }
+    document.addEventListener('visibilitychange', () => { if (document.hidden) autoPause(); });
+    window.addEventListener('pagehide', autoPause);
+
+    function press() {
+      if (pauseBusy) return;
+      if (paused) { void togglePause(); return; }
+      if (audio && !audio.isPlaying && !audio.starting) {
+        const engine = audio;
+        engine.start().then(() => { if (audio === engine && engine.isPlaying) engine.setMuted(isMuted); });
+      }
+      if (!audio) {
+        audio = new GameAudio();
+        bindAudio(audio);
+        scrollSpeed = targetSpeed();
+        particleRandom = seededRandom(audio.seed ^ 0xA3C42D19);
+        visualRandom = seededRandom(audio.seed ^ 0x43F7C1E3);
+        audio.outputGain.gain.value = 0;
+        muteButton.style.display = 'block';
+        pauseButton.style.display = 'block';
+        const engine = audio;
+        engine.start().then(() => {
+          if (audio === engine && !engine.disposed && engine.audioCtx.state === 'running') engine.setMuted(isMuted);
+        });
+      }
+      if (state === 'ready') {
+        reset();
+        state = 'playing';
+        flap();
+      } else if (state === 'playing') {
+        flap();
+      } else if (state === 'dead' && nowSec() - deathTime > 0.6) {
+        reset();
+        state = 'playing';
+        flap();
+      }
+    }
+
+    window.addEventListener('pointerdown', (e) => {
+      if (e.target.closest && e.target.closest('#muteButton, #pauseButton')) return;
+      e.preventDefault();
+      press();
+    }, { passive: false });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '')) return;
+      const actions = {
+        KeyH: toggleHUD, KeyT: cyclePalette, KeyS: saveSeed, KeyL: loadSeed,
+        Equal: () => adjustVolume(0.1), Minus: () => adjustVolume(-0.1),
+        NumpadAdd: () => adjustVolume(0.1), NumpadSubtract: () => adjustVolume(-0.1),
+        KeyR: toggleWavRecording, Enter: toggleFullscreen
+      };
+      if (actions[e.code]) { e.preventDefault(); if (!e.repeat) actions[e.code](); return; }
+      if (e.code === 'KeyP' || e.code === 'Escape') {
+        if (audio) { e.preventDefault(); if (!e.repeat) togglePause(); }
+        return;
+      }
+      if (e.code === 'KeyM') {
+        if (audio) {
+          e.preventDefault();
+          if (!e.repeat) toggleMute();
+        }
+        return;
+      }
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+        e.preventDefault();
+        if (!e.repeat) press();
+      }
+    });
+
+    pauseButton.addEventListener('pointerdown', (e) => e.stopPropagation());
+    pauseButton.addEventListener('click', (e) => { e.stopPropagation(); togglePause(); });
+
+    function toggleMute() {
+      if (!audio || paused || pauseBusy) return;
+      if (isMuted) {
+        try {
+          rerollSession();
+          isMuted = false;
+        } catch (err) {
+          console.error('Could not generate a new session:', err);
+          return;
+        }
+      } else {
+        isMuted = true;
+        audio.setMuted(true);
+      }
+      muteButton.textContent = isMuted ? '🔇' : '🔊';
+      muteButton.title = isMuted ? 'Unmute and remix' : 'Mute';
+      muteButton.setAttribute('aria-label', muteButton.title);
+      muteButton.blur();
+    }
+
+    muteButton.addEventListener('pointerdown', (e) => e.stopPropagation());
+    muteButton.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleMute();
+    });
+
+    // ---- Update ----
+    function heardAt(frameTime) {
+      const actx = audio.audioCtx;
+      const ts = actx.getOutputTimestamp?.();
+      if (ts && ts.performanceTime > 0 && Number.isFinite(ts.contextTime)) {
+        return Math.min(actx.currentTime, ts.contextTime + (frameTime - ts.performanceTime) / 1000);
+      }
+      return actx.currentTime - (actx.outputLatency || actx.baseLatency || 0) - (performance.now() - frameTime) / 1000;
+    }
+    function update(dt, frameTime = performance.now()) {
+      simTime += dt;
+      scrollSpeed += (targetSpeed() - scrollSpeed) * (1 - Math.exp(-dt / 0.08));
+      const speed = currentSpeed();
+
+      // React to the music when each step is actually heard
+      if (audio) {
+        const heard = heardAt(frameTime);
+        const q = audio.stepEvents;
+        while (q.length && q[0].time <= heard) {
+          const ev = q.shift();
+          if (ev.strong && !isMuted) pulse = 1.05 + energy() * 0.15;
+          if (state === 'playing' && ev.step % SPAWN_EVERY_STEPS === 0 && heard - ev.time < 0.25) spawnColumn(Math.max(0, heard - ev.time - dt));
+        }
+      }
+      if (pulse > 1) pulse = Math.max(1, pulse - dt);
+      if (isMuted) pulse = 1;
+      passFlash = Math.max(0, passFlash - dt * 3);
+      shake = Math.max(0, shake - dt);
+
+      if (state === 'ready') {
+        bird.y = WORLD_H / 2 + Math.sin(simTime * 3) * 10;
+      } else if (state === 'playing') {
+        bird.vy = Math.min(MAX_FALL, bird.vy + GRAVITY * dt);
+        bird.y += bird.vy * dt;
+        if (bird.y < BIRD_R) { bird.y = BIRD_R; bird.vy = 0; }
+        bgOffset += speed * 0.3 * dt;
+
+        const bx = birdX();
+        for (const col of columns) {
+          col.x -= speed * dt;
+          col.pop = Math.max(0, col.pop - dt * 3);
+          if (!col.passed && col.x + COL_W / 2 < bx - BIRD_R) onPass(col);
+          if (hitsColumn(col, bx, bird.y)) { die(); break; }
+        }
+        columns = columns.filter(c => c.x > -COL_W * 2);
+        if (state === 'playing' && bird.y > WORLD_H - BIRD_R) die();
+      } else if (state === 'dead') {
+        if (bird.y < WORLD_H - BIRD_R) {
+          bird.vy = Math.min(MAX_FALL, bird.vy + GRAVITY * dt);
+          bird.y = Math.min(WORLD_H - BIRD_R, bird.y + bird.vy * dt);
+        }
+      }
+      bird.squish = Math.max(0, bird.squish - dt);
+
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.life -= dt;
+        if (p.life <= 0) { particles[i] = particles[particles.length - 1]; particles.pop(); particlePool.push(p); continue; }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 500 * dt;
+      }
+    }
+
+    // ---- Draw ----
+    function drawBackground() {
+      ctx.fillStyle = '#121210';
+      ctx.fillRect(0, 0, worldW, WORLD_H);
+      // Energy tints the room; beats light up the dot grid
+      ctx.fillStyle = `rgba(229, 57, 101, ${energy() * 0.08 + passFlash * 0.04})`;
+      ctx.fillRect(0, 0, worldW, WORLD_H);
+      const spacing = 40;
+      const ox = -(bgOffset % spacing);
+      const alpha = 0.06 + (pulse - 1) * 0.9;
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.4, alpha);
+      ctx.fillStyle = gridPattern;
+      ctx.translate(ox, 0);
+      ctx.fillRect(0, 0, worldW + spacing, WORLD_H);
+      ctx.restore();
+    }
+
+    function drawColumn(col, renderLead = 0) {
+      const x = col.x - (state === "playing" ? currentSpeed() * renderLead : 0);
+      if (x < -COL_W || x > worldW + COL_W) return;
+      const gapTop = col.gapY - GAP_H / 2;
+      const gapBottom = col.gapY + GAP_H / 2;
+      const size = BLOCK * (pulse + col.pop * 0.08);
+      // Anchor the inner edges to the fixed collision gap. Grow outward,
+      // and keep the horizontal pulse inside the existing collision width.
+      const width = Math.min(size, COL_W);
+      const step = BLOCK + BLOCK_GAP;
+      for (let k = 0; ; k++) {
+        const y = gapTop - size / 2 - k * step;
+        if (y < -size) break;
+        ctx.fillStyle = clayPalette[Math.max(0, col.color - k)];
+        squirclePath(x, y, width, size);
+      }
+      for (let k = 0; ; k++) {
+        const y = gapBottom + size / 2 + k * step;
+        if (y > WORLD_H + size) break;
+        ctx.fillStyle = clayPalette[Math.max(0, col.color - k)];
+        squirclePath(x, y, width, size);
+      }
+    }
+
+    function drawBird(renderLead = 0) {
+      const y = Math.max(BIRD_R, Math.min(WORLD_H - BIRD_R, bird.y + (state === "playing" ? bird.vy * renderLead : 0)));
+      const bx = birdX();
+      const rot = state === 'ready' ? 0 : Math.max(-0.45, Math.min(1.2, bird.vy / 700));
+      const sq = Math.min(1, bird.squish / 0.12);
+      const w = BIRD_SIZE * (1 + sq * 0.14) * pulse;
+      const h = BIRD_SIZE * (1 - sq * 0.12) * pulse;
+      ctx.fillStyle = '#fde0e8';
+      squirclePath(bx, y, w, h, rot);
+      ctx.save();
+      ctx.translate(bx, y);
+      ctx.rotate(rot);
+      ctx.fillStyle = '#4e0a1e';
+      ctx.beginPath();
+      ctx.arc(7, -5, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Canvas text uses a fallback immediately, then switches on the next frame
+    // after the optional web font loads. No blocking splash or audio dependency.
+    const displayFont = '"Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    if (document.fonts) {
+      for (const spec of ['800 86px "Bricolage Grotesque"', '700 56px "Bricolage Grotesque"']) {
+        document.fonts.load(spec).catch(() => {});
+      }
+    }
+    function drawText(text, x, y, size, color, alpha = 1) {
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+      ctx.font = `700 ${size}px ${displayFont}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, x, y);
+      ctx.globalAlpha = 1;
+    }
+
+    // ---- Silent attract mode ----
+    // Pure rendering: no AudioContext, procedural RNG, scoring or live columns.
+    // The first frame is already composed, so even immediate screenshots work.
+    const reducePreviewMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const previewStart = performance.now();
+    function drawAttract() {
+      const t = reducePreviewMotion.matches ? 0 : Math.max(0, (performance.now() - previewStart) / 1000);
+      const cx = worldW / 2;
+      const beat = Math.pow(Math.max(0, Math.cos(t * Math.PI * 2 * 108 / 60)), 5);
+      const scale = Math.min(1, worldW / 450);
+      const titleSize = Math.min(86, worldW / 5.9);
+      const bx = worldW * 0.30;
+      const spacing = Math.max(142, Math.min(244, worldW * 0.30));
+      const speed = 108;
+      const travel = t * speed;
+      const phase = bx + spacing * 0.58;
+      const wave = (x) => 321 + 57 * Math.sin((x + travel - phase) / spacing * 1.02 + 0.5);
+      const by = wave(bx) + Math.sin(t * 5) * 8;
+      const body = Math.max(30, 48 * scale);
+      const rotation = 0.16 * Math.sin(t * 5 + 0.7);
+      const bg = '#121210';
+
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, worldW, WORLD_H);
+      ctx.save();
+      ctx.globalAlpha = 0.11 + beat * 0.035;
+      ctx.fillStyle = gridPattern;
+      ctx.translate(-(travel * 0.22 % 40), 0);
+      ctx.fillRect(0, 0, worldW + 40, WORLD_H);
+      ctx.restore();
+
+      // A continuously scrolling miniature of the actual squircle game.
+      ctx.save();
+      ctx.beginPath(); ctx.rect(0, 171, worldW, 300); ctx.clip();
+      const first = Math.floor((travel - phase) / spacing) - 1;
+      const last = Math.ceil((worldW + travel - phase) / spacing) + 1;
+      const block = Math.min(55, spacing * 0.33);
+      const gap = 132;
+      for (let i = first; i <= last; i++) {
+        const x = phase + i * spacing - travel;
+        const y = wave(x);
+        const shade = 4 + ((i % 3 + 3) % 3);
+        const b = block * (1 + 0.045 * beat);
+        for (const dir of [-1, 1]) {
+          for (let k = 0; k < 6; k++) {
+            const yy = y + dir * (gap / 2 + b / 2 + k * (block + 8));
+            if (yy < 130 || yy > 515) continue;
+            const edge = Math.min(1, Math.max(0, (yy - 177) / 57), Math.max(0, (465 - yy) / 57));
+            ctx.globalAlpha = edge * edge * (3 - 2 * edge);
+            ctx.fillStyle = clayPalette[Math.max(0, shade - k)];
+            squirclePath(x, yy, b, b);
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#fde0e8';
+      squirclePath(bx, by, body * (1 + beat * 0.08), body * (1 - beat * 0.04), rotation);
+      ctx.save(); ctx.translate(bx, by); ctx.rotate(rotation);
+      ctx.fillStyle = '#4e0a1e';
+      ctx.beginPath(); ctx.arc(body * 0.19, -body * 0.14, body * 0.095, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      ctx.restore();
+
+      if (hideHUD) return;
+      // High contrast, oversized type survives small archive previews.
+      ctx.save();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = `800 ${titleSize}px ${displayFont}`;
+      ctx.fillStyle = '#fde0e8';
+      ctx.fillText('WINGBEAT', cx, 101, worldW - 24);
+      ctx.restore();
+
+      const buttonW = Math.min(190, worldW * 0.68);
+      const buttonH = 58, buttonY = 518;
+      ctx.save();
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(cx - buttonW / 2, buttonY - buttonH / 2, buttonW, buttonH, 14);
+      else ctx.rect(cx - buttonW / 2, buttonY - buttonH / 2, buttonW, buttonH);
+      ctx.fillStyle = '#fde0e8'; ctx.fill();
+      ctx.fillStyle = '#4e0a1e';
+      const tx = cx - Math.min(42, buttonW * 0.23);
+      ctx.beginPath(); ctx.moveTo(tx - 5, buttonY - 9); ctx.lineTo(tx + 10, buttonY); ctx.lineTo(tx - 5, buttonY + 9); ctx.closePath(); ctx.fill();
+      drawText('PLAY', cx + 15, buttonY, 23, '#4e0a1e');
+      ctx.restore();
+      drawText('tap or click to flap', cx, 565, Math.min(18, worldW / 15), '#f9aec1', 0.74);
+    }
+
+    function draw(renderLead = 0) {
+      ctx.setTransform(dpr * viewScale, 0, 0, dpr * viewScale, 0, 0);
+      if (state === 'ready' && !paused) { drawAttract(); return; }
+      if (!paused && shake > 0) ctx.translate((visualRandom() - 0.5) * shake * 24, (visualRandom() - 0.5) * shake * 24);
+
+      drawBackground();
+      for (const col of columns) drawColumn(col, renderLead);
+
+      for (const p of particles) {
+        ctx.globalAlpha = Math.max(0, p.life / p.max);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      }
+      ctx.globalAlpha = 1;
+
+      drawBird(renderLead);
+
+      const cx = worldW / 2;
+      if (!hideHUD) {
+        drawText(String(score), cx, 70, 56, '#fde0e8', 0.95);
+      }
+      if (!hideHUD && state === 'dead') {
+        drawText(`score ${score}  ·  best ${best}`, cx, 170, 26, '#fde0e8');
+        if (nowSec() - deathTime > 0.6) drawText('tap to retry', cx, 210, 18, '#f9aec1', 0.8);
+      }
+      if (paused) {
+        ctx.fillStyle = 'rgba(18, 18, 16, 0.78)';
+        ctx.fillRect(0, 0, worldW, WORLD_H);
+        if (!hideHUD) drawText('PAUSED', cx, 270, 42, '#fde0e8');
+      }
+      captureVideoFrame(); // Copy before the on-screen recording indicator.
+      if (wavRecording && !hideHUD) {
+        ctx.fillStyle = wavRecording.capped ? '#f9aec1' : '#e53965';
+        ctx.beginPath(); ctx.arc(worldW - 18, 18, 4, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    let lastFrame = performance.now();
+    function frame(now) {
+      requestAnimationFrame(frame);
+      const dt = Math.max(0, (now - lastFrame) / 1000);
+      lastFrame = now;
+      if (!paused && !pauseBusy) {
+        if (dt > 0.25 && audio && state === 'playing') { accumulator = 0; autoPause(); }
+        else {
+          accumulator += Math.min(dt, 0.25);
+          while (accumulator >= FIXED_DT) {
+            accumulator -= FIXED_DT;
+            update(FIXED_DT, now - accumulator * 1000);
+          }
+        }
+      } else accumulator = 0;
+      draw(paused || pauseBusy ? 0 : accumulator);
+      if (wavRecording && !wavRecording.stopping && nowSec()-wavRecording.startedAt >= WAV_LIMIT_SECONDS) toggleWavRecording();
+    }
+    resize();
+    window.addEventListener('resize', resize);
+    window.visualViewport?.addEventListener('resize', resize);
+    // Dynamic browser chrome can resize the CSS canvas independently of window resize.
+    if (typeof ResizeObserver !== 'undefined') {
+      const canvasResizeObserver = new ResizeObserver(resize);
+      canvasResizeObserver.observe(canvas);
+    }
+    draw(); // Render the full attract composition synchronously on load.
+    requestAnimationFrame(frame);
+  </script>
+</body>
+
+</html>
